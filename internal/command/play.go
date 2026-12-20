@@ -18,6 +18,7 @@ import (
 // persistent flags
 var playSettings = config.NewConfig(play.Settings{
 	NumPremixBuffers:    64,
+	RenderWorkers:       play.DefaultRenderWorkers(),
 	ITLongChannelOutput: false,
 	ITEnableNNA:         true,
 })

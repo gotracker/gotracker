@@ -217,6 +217,20 @@ func (p *renderer) renderSongs(pl *playlist.Playlist, features []playbackFeature
 
 	defer us.CloseTracing()
 
+	if count := renderSettings.renderWorkers(); count > 1 && us.Tracer == nil {
+		const batchVoices = 96
+		const maxTick = 100 * time.Millisecond
+		frames := out.SampleRate / int(time.Second/maxTick)
+		workers, err := mixing.NewVoiceWorkers(count, max(count, batchVoices), frames)
+		if err != nil {
+			return fmt.Errorf("could not create render workers: %w",
+				err)
+		}
+
+		defer workers.Close()
+		out.Workers = workers
+	}
+
 playlistLoop:
 	for _, songIdx := range pl.GetPlaylist() {
 		entry := pl.GetSong(songIdx)

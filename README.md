@@ -36,6 +36,21 @@ Files from/of the following formats/trackers:
     * Wave/RIFF file (built-in)
     * Flac (via optional build flag: `flac`)
 
+## Parallel rendering
+
+`gotracker play --render-workers=4 song.it` renders eligible voices on the
+playback goroutine and up to three background goroutines. Use
+`--render-workers=1` for inline block rendering with no pool. The flag also
+works with `play debug` and overrides the `RENDER_WORKERS` environment setting.
+
+With `P = runtime.GOMAXPROCS(0)`, the default is `min(4, P)`. Values are
+clamped to `1` through `max(default, P - 2)`. For example, with `P = 12`,
+the default is 4 and the maximum is 10, including the caller.
+
+The pool is shared across songs in a playlist. Tracing and
+`--disable-block-voices` keep rendering inline. Shared hardware and channel
+effects also stay on the playback goroutine.
+
 ## How do I build this thing?
 
 ### What you need

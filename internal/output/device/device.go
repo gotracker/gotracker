@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	deviceCommon "github.com/gotracker/gotracker/internal/output/device/common"
-	"github.com/gotracker/playback/output"
 )
 
 var (
@@ -17,8 +16,8 @@ var (
 // Device is an interface to output device operations
 type Device interface {
 	Name() string
-	Play(in <-chan *output.PremixData) error
-	PlayWithCtx(ctx context.Context, in <-chan *output.PremixData) error
+	Play(in <-chan *deviceCommon.Buffer) error
+	PlayWithCtx(ctx context.Context, in <-chan *deviceCommon.Buffer) error
 	Close() error
 }
 

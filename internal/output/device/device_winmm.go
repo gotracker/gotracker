@@ -11,7 +11,6 @@ import (
 	deviceCommon "github.com/gotracker/gotracker/internal/output/device/common"
 	"github.com/gotracker/playback/mixing"
 	"github.com/gotracker/playback/mixing/sampling"
-	"github.com/gotracker/playback/output"
 	winmm "github.com/heucuva/go-winmm"
 )
 
@@ -62,15 +61,15 @@ func newWinMMDevice(settings deviceCommon.Settings) (Device, error) {
 }
 
 // Play starts the wave output device playing
-func (d *winmmDevice) Play(in <-chan *output.PremixData) error {
+func (d *winmmDevice) Play(in <-chan *deviceCommon.Buffer) error {
 	return d.PlayWithCtx(context.Background(), in)
 }
 
 // PlayWithCtx starts the wave output device playing
-func (d *winmmDevice) PlayWithCtx(ctx context.Context, in <-chan *output.PremixData) error {
+func (d *winmmDevice) PlayWithCtx(ctx context.Context, in <-chan *deviceCommon.Buffer) error {
 	type RowWave struct {
 		Wave *winmm.WaveOutData
-		Row  *output.PremixData
+		Row  *deviceCommon.Buffer
 	}
 
 	panmixer := mixing.GetPanMixer(d.mix.Channels)
@@ -78,48 +77,42 @@ func (d *winmmDevice) PlayWithCtx(ctx context.Context, in <-chan *output.PremixD
 		return errors.New("invalid pan mixer - check channel count")
 	}
 
-	myCtx, cancel := context.WithCancel(ctx)
-
 	out := make(chan RowWave, 3)
 
 	go func() {
-		defer cancel()
 		defer close(out)
 		for {
 			select {
-			case <-myCtx.Done():
+			case <-ctx.Done():
 				return
 			case row, ok := <-in:
 				if !ok {
 					return
 				}
-				mixedData := d.mix.Flatten(row.SamplesLen, row.Data, row.MixerVolume, d.sampFmt)
-				rowWave := RowWave{
-					Wave: d.waveout.Write(mixedData),
-					Row:  row,
+
+				rowWave := RowWave{Row: row}
+				if row.SamplesLen > 0 {
+					rowWave.Wave = d.waveout.Write(row.PCM(d.mix.Channels, d.sampFmt))
 				}
+
 				out <- rowWave
 			}
 		}
 	}()
 
-	for {
-		select {
-		case <-myCtx.Done():
-			return myCtx.Err()
-		case rowWave, ok := <-out:
-			if !ok {
-				// done!
-				return nil
-			}
-			if d.onRowOutput != nil {
-				d.onRowOutput(deviceCommon.KindSoundCard, rowWave.Row)
-			}
-			for !d.waveout.IsHeaderFinished(rowWave.Wave) {
-				time.Sleep(time.Microsecond * 1)
-			}
+	for rowWave := range out {
+		if d.onRowOutput != nil {
+			d.onRowOutput(deviceCommon.KindSoundCard, rowWave.Row.Row)
 		}
+
+		for rowWave.Wave != nil && !d.waveout.IsHeaderFinished(rowWave.Wave) {
+			time.Sleep(time.Microsecond)
+		}
+
+		rowWave.Row.Release()
 	}
+
+	return ctx.Err()
 }
 
 // Close closes the wave output device

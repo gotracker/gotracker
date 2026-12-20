@@ -1,10 +1,27 @@
 package play
 
+import "runtime"
+
 type Settings struct {
-	NumPremixBuffers    int  `pflag:"num-buffers" env:"num_buffers" usage:"number of premixed buffers"`
+	NumPremixBuffers    int  `pflag:"num-buffers" env:"num_buffers" usage:"maximum number of outstanding output buffers"`
+	RenderWorkers       int  `pflag:"render-workers" env:"render_workers" usage:"total render workers including the caller (1 = inline only)"`
 	DisableBlockVoices  bool `pflag:"disable-block-voices" env:"disable_block_voices" usage:"render voices one sample at a time instead of in blocks"`
+	CubicInterpolation  bool `pflag:"cubic-interpolation" env:"cubic_interpolation" usage:"use four-point cubic instead of linear PCM interpolation"`
 	ITLongChannelOutput bool `pflag:"it-long" env:"it_long" usage:"enable Impulse Tracker long channel display"`
 	ITEnableNNA         bool `pflag:"it-enable-nna" env:"it_enable_nna" usage:"enable Impulse Tracker New Note Actions"`
+}
+
+func DefaultRenderWorkers() int {
+	return min(4, runtime.GOMAXPROCS(0))
+}
+
+func (s Settings) renderWorkers() int {
+	if s.DisableBlockVoices {
+		return 1
+	}
+
+	maximum := max(DefaultRenderWorkers(), runtime.GOMAXPROCS(0)-2)
+	return min(max(1, s.RenderWorkers), maximum)
 }
 
 type DebugSettings struct {

@@ -9,7 +9,6 @@ import (
 
 	"github.com/gotracker/playback/mixing"
 	"github.com/gotracker/playback/mixing/sampling"
-	"github.com/gotracker/playback/output"
 
 	deviceCommon "github.com/gotracker/gotracker/internal/output/device/common"
 	"github.com/gotracker/gotracker/internal/output/device/pulseaudio"
@@ -60,32 +59,35 @@ func newPulseAudioDevice(settings deviceCommon.Settings) (Device, error) {
 }
 
 // Play starts the wave output device playing
-func (d *pulseaudioDevice) Play(in <-chan *output.PremixData) error {
+func (d *pulseaudioDevice) Play(in <-chan *deviceCommon.Buffer) error {
 	return d.PlayWithCtx(context.Background(), in)
 }
 
 // PlayWithCtx starts the wave output device playing
-func (d *pulseaudioDevice) PlayWithCtx(ctx context.Context, in <-chan *output.PremixData) error {
+func (d *pulseaudioDevice) PlayWithCtx(ctx context.Context, in <-chan *deviceCommon.Buffer) error {
 	panmixer := mixing.GetPanMixer(d.mix.Channels)
 	if panmixer == nil {
 		return errors.New("invalid pan mixer - check channel count")
 	}
 
-	myCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
 	for {
 		select {
-		case <-myCtx.Done():
-			return myCtx.Err()
+		case <-ctx.Done():
+			return ctx.Err()
 		case row, ok := <-in:
 			if !ok {
-				return nil
+				return d.pa.Drain(ctx)
 			}
-			mixedData := d.mix.Flatten(row.SamplesLen, row.Data, row.MixerVolume, d.sampFmt)
-			d.pa.Output(mixedData)
+
+			err := d.pa.Output(ctx, row.PCM(d.mix.Channels, d.sampFmt))
+			metadata := row.Row
+			row.Release()
+			if err != nil {
+				return err
+			}
+
 			if d.onRowOutput != nil {
-				d.onRowOutput(deviceCommon.KindSoundCard, row)
+				d.onRowOutput(deviceCommon.KindSoundCard, metadata)
 			}
 		}
 	}

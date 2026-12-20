@@ -4,12 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
-	"sync"
 	"time"
 
 	progressBar "github.com/cheggaaa/pb"
-	"github.com/gotracker/playback"
 
 	"github.com/gotracker/gotracker/internal/feature"
 	"github.com/gotracker/gotracker/internal/logging"
@@ -18,6 +15,7 @@ import (
 	"github.com/gotracker/gotracker/internal/playlist"
 	"github.com/gotracker/playback/format"
 	itFeature "github.com/gotracker/playback/format/it/feature"
+	"github.com/gotracker/playback/mixing"
 	playbackOutput "github.com/gotracker/playback/output"
 	playbackFeature "github.com/gotracker/playback/player/feature"
 	"github.com/gotracker/playback/player/machine"
@@ -30,21 +28,29 @@ import (
 
 func Playlist(pl *playlist.Playlist, features []playbackFeature.Feature, settings *Settings, outCfg *deviceCommon.Settings, debugCfg *DebugSettings, logger logging.Log) (bool, error) {
 	var (
-		play      playback.Playback
 		progress  *progressBar.ProgressBar
 		lastOrder int
+		lastSong  int
 	)
 
-	outCfg.OnRowOutput = func(kind deviceCommon.Kind, premix *playbackOutput.PremixData) {
-		row := premix.Userdata.(*render.RowRender)
+	finishProgress := func() {
+		if progress != nil {
+			progress.Set64(progress.Total)
+			progress.Finish()
+			progress = nil
+		}
+	}
+	outCfg.OnRowOutput = func(kind deviceCommon.Kind, row deviceCommon.Row) {
 		switch kind {
 		case deviceCommon.KindSoundCard:
 			if row.RowText != nil {
 				logger.Printf("[%0.3d:%0.3d] %s\n", row.Order, row.Row, row.RowText.String())
 			}
 		case deviceCommon.KindFile:
-			if progress == nil {
-				progress = progressBar.StartNew(play.GetNumOrders())
+			if progress == nil || lastSong != row.Song {
+				finishProgress()
+				progress = progressBar.StartNew(row.Orders)
+				lastSong = row.Song
 				lastOrder = row.Order
 			}
 			if lastOrder != row.Order {
@@ -54,31 +60,21 @@ func Playlist(pl *playlist.Playlist, features []playbackFeature.Feature, setting
 		}
 	}
 
-	waveOut, features, err := output.CreateOutputDevice(*outCfg)
+	waveOut, deviceFeatures, err := output.CreateOutputDevice(*outCfg)
 	if err != nil {
 		return false, err
 	}
-	defer waveOut.Close()
-
-	var (
-		r  renderer
-		wg sync.WaitGroup
-	)
-	defer r.Close()
-	wg.Add(1)
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	r := newRenderer(ctx, settings.NumPremixBuffers)
+	deviceDone := make(chan error, 1)
 	go func() {
-		defer wg.Done()
-		if err := waveOut.Play(r.PremixData()); err != nil {
-			switch {
-			case errors.Is(err, song.ErrStopSong):
-			case errors.Is(err, context.Canceled):
-
-			default:
-				log.Fatalln(err)
-			}
-		}
+		err := waveOut.Play(r.outBufs)
+		cancel(err)
+		deviceDone <- err
 	}()
 
+	features = append(deviceFeatures, features...)
 	features = append(features, playbackFeature.IgnoreUnknownEffect{Enabled: !debugCfg.PanicOnUnhandledEffect})
 
 	if debugCfg.Tracing {
@@ -90,17 +86,10 @@ func Playlist(pl *playlist.Playlist, features []playbackFeature.Feature, setting
 	logger.Printf("Output device: %s\n", waveOut.Name())
 
 	err = r.renderSongs(pl, features, settings, outCfg, func(m machine.MachineTicker, outCfg *deviceCommon.Settings, out *sampler.Sampler, tickInterval time.Duration, tracer tracing.Tracer) error {
-		defer func() {
-			if progress != nil {
-				progress.Set64(progress.Total)
-				progress.Finish()
-			}
-		}()
-
 		logger.Printf("Order Looping Enabled: %v\n", m.CanOrderLoop())
 		logger.Printf("Song: %s\n", m.GetName())
 
-		p, err := NewPlayer(context.TODO(), tickInterval)
+		p, err := NewPlayer(ctx, tickInterval)
 		if err != nil {
 			return err
 		}
@@ -117,13 +106,16 @@ func Playlist(pl *playlist.Playlist, features []playbackFeature.Feature, setting
 
 		return nil
 	})
-	if !r.playedAtLeastOneEntry || err != nil {
-		return r.playedAtLeastOneEntry, err
+	close(r.outBufs)
+	deviceErr := <-deviceDone
+	closeErr := waveOut.Close()
+	finishProgress()
+	if deviceErr != nil && !errors.Is(deviceErr, song.ErrStopSong) && !errors.Is(deviceErr, context.Canceled) {
+		return r.playedAtLeastOneEntry, errors.Join(deviceErr, closeErr)
 	}
-	// force the close
-	r.Close()
-
-	wg.Wait()
+	if !r.playedAtLeastOneEntry || err != nil || closeErr != nil {
+		return r.playedAtLeastOneEntry, errors.Join(err, closeErr)
+	}
 
 	logger.Println()
 	logger.Println("done!")
@@ -149,22 +141,48 @@ func getFeatureByType[T playbackFeature.Feature](features []playbackFeature.Feat
 
 type renderer struct {
 	playedAtLeastOneEntry bool
-	outBufs               chan *playbackOutput.PremixData
+	ctx                   context.Context
+	free                  <-chan *deviceCommon.Buffer
+	outBufs               chan *deviceCommon.Buffer
+	song, orders          int
 }
 
-func (p *renderer) PremixData() <-chan *playbackOutput.PremixData {
-	if p.outBufs == nil {
-		p.outBufs = make(chan *playbackOutput.PremixData, 128)
-	}
-	return p.outBufs
+func newRenderer(ctx context.Context, count int) *renderer {
+	count = max(1, count)
+	return &renderer{ctx: ctx, free: deviceCommon.NewBuffers(count), outBufs: make(chan *deviceCommon.Buffer, count)}
 }
 
-func (p *renderer) Close() error {
-	if p.outBufs != nil {
-		close(p.outBufs)
-		p.outBufs = nil
+func (p *renderer) acquire() *deviceCommon.Buffer {
+	select {
+	case <-p.ctx.Done():
+		return nil
+	case buf := <-p.free:
+		buf.Row.Song, buf.Row.Orders = p.song, p.orders
+		return buf
 	}
-	return nil
+}
+
+func (p *renderer) newSampler(cfg *deviceCommon.Settings, disableBlocks bool) *sampler.Sampler {
+	out := sampler.NewSampler(cfg.SamplesPerSecond, cfg.Channels, float32(cfg.StereoSeparation)/100, nil)
+	out.Mixer().DisableBlockVoices = disableBlocks
+	if cfg.Channels == 2 {
+		out.Stereo = &mixing.StereoMixer{DisableBlockVoices: disableBlocks}
+		out.OnStereo = func(row render.RowRender, bus *mixing.StereoMixer) {
+			if buf := p.acquire(); buf != nil {
+				buf.Stereo(row, bus)
+				p.outBufs <- buf
+			}
+		}
+	} else {
+		out.ReusePremix = true
+		out.OnGenerate = func(data *playbackOutput.PremixData) {
+			if buf := p.acquire(); buf != nil {
+				buf.Premix(data)
+				p.outBufs <- buf
+			}
+		}
+	}
+	return out
 }
 
 type playerCBFunc func(pb machine.MachineTicker, outCfg *deviceCommon.Settings, out *sampler.Sampler, tickInterval time.Duration, tracer tracing.Tracer) error
@@ -184,14 +202,7 @@ func (p *renderer) renderSongs(pl *playlist.Playlist, features []playbackFeature
 		canPossiblyLoop = (setting.Count != 0)
 	}
 
-	out := sampler.NewSampler(outCfg.SamplesPerSecond, outCfg.Channels, float32(outCfg.StereoSeparation)/100.0, func(premix *playbackOutput.PremixData) {
-		p.outBufs <- premix
-	})
-	if out == nil {
-		return errors.New("could not setup playback sampler")
-	}
-
-	out.Mixer().DisableBlockVoices = renderSettings.DisableBlockVoices
+	out := p.newSampler(outCfg, renderSettings.DisableBlockVoices)
 
 	var us settings.UserSettings
 
@@ -205,6 +216,20 @@ func (p *renderer) renderSongs(pl *playlist.Playlist, features []playbackFeature
 	}
 
 	defer us.CloseTracing()
+
+	if count := renderSettings.renderWorkers(); count > 1 && us.Tracer == nil {
+		const batchVoices = 96
+		const maxTick = 100 * time.Millisecond
+		frames := out.SampleRate / int(time.Second/maxTick)
+		workers, err := mixing.NewVoiceWorkers(count, max(count, batchVoices), frames)
+		if err != nil {
+			return fmt.Errorf("could not create render workers: %w",
+				err)
+		}
+
+		defer workers.Close()
+		out.Workers = workers
+	}
 
 playlistLoop:
 	for _, songIdx := range pl.GetPlaylist() {
@@ -259,12 +284,18 @@ playlistLoop:
 			}
 		}
 
+		us.CubicInterpolation = renderSettings.CubicInterpolation
 		playback, err := machine.NewMachine(songData, us)
 		if err != nil {
 			return fmt.Errorf("could not create playback machine: %w", err)
 		}
 
+		p.song++
+		p.orders = playback.GetNumOrders()
 		if err = startPlayingCB(playback, outCfg, out, tickInterval, us.Tracer); err != nil {
+			if p.ctx.Err() != nil {
+				return context.Cause(p.ctx)
+			}
 			continue
 		}
 

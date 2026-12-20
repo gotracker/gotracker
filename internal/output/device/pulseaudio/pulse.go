@@ -12,10 +12,21 @@ import (
 	"github.com/jfreymuth/pulse/proto"
 )
 
+type connection interface {
+	RawRequest(proto.RequestArgs, proto.Reply) error
+	Close()
+}
+
+type playbackStream interface {
+	Running() bool
+	StreamIndex() uint32
+	Close()
+}
+
 type Client struct {
-	pc     *pulse.Client
+	pc     connection
 	chmap  proto.ChannelMap
-	strm   *pulse.PlaybackStream
+	strm   playbackStream
 	ch     chan []byte
 	copied chan struct{}
 	check  *time.Ticker
@@ -63,7 +74,7 @@ func New(appName string, sampleRate int, channels int, bitsPerSample int) (*Clie
 
 	pa.strm = strm
 	// we need to prime the buffer with empty data, otherwise it'll stall out
-	silence := make([]byte, pa.strm.BufferSizeBytes())
+	silence := make([]byte, strm.BufferSizeBytes())
 	if bitsPerSample == 8 {
 		for idx := range silence {
 			silence[idx] = 128
@@ -71,13 +82,21 @@ func New(appName string, sampleRate int, channels int, bitsPerSample int) (*Clie
 	}
 
 	pa.r.Write(silence)
-	pa.strm.Start()
+	strm.Start()
 	pa.check = time.NewTicker(time.Second)
 
 	return &pa, nil
 }
 
 func (pa *Client) Output(ctx context.Context, data []byte) error {
+	if len(data) == 0 {
+		return ctx.Err()
+	}
+
+	return pa.send(ctx, data)
+}
+
+func (pa *Client) send(ctx context.Context, data []byte) error {
 	for {
 		select {
 		case <-ctx.Done():
@@ -94,11 +113,11 @@ func (pa *Client) Output(ctx context.Context, data []byte) error {
 }
 
 func (pa *Client) Drain(ctx context.Context) error {
-	if err := pa.Output(ctx, nil); err != nil {
+	if err := pa.send(ctx, nil); err != nil {
 		return err
 	}
-	pa.strm.Drain()
-	return nil
+
+	return pa.pc.RawRequest(&proto.DrainPlaybackStream{StreamIndex: pa.strm.StreamIndex()}, nil)
 }
 
 func (pa *Client) Read(p []byte) (int, error) {
@@ -110,6 +129,9 @@ func (pa *Client) Read(p []byte) (int, error) {
 
 		pa.r.Write(buf)
 		pa.copied <- struct{}{}
+		if buf == nil {
+			return 0, pulse.EndOfData
+		}
 	}
 
 	return pa.r.Read(p)

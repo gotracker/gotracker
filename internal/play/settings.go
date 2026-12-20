@@ -2,6 +2,7 @@ package play
 
 type Settings struct {
 	NumPremixBuffers    int  `pflag:"num-buffers" env:"num_buffers" usage:"number of premixed buffers"`
+	DisableBlockVoices  bool `pflag:"disable-block-voices" env:"disable_block_voices" usage:"render voices one sample at a time instead of in blocks"`
 	ITLongChannelOutput bool `pflag:"it-long" env:"it_long" usage:"enable Impulse Tracker long channel display"`
 	ITEnableNNA         bool `pflag:"it-enable-nna" env:"it_enable_nna" usage:"enable Impulse Tracker New Note Actions"`
 }

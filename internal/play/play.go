@@ -191,6 +191,8 @@ func (p *renderer) renderSongs(pl *playlist.Playlist, features []playbackFeature
 		return errors.New("could not setup playback sampler")
 	}
 
+	out.Mixer().DisableBlockVoices = renderSettings.DisableBlockVoices
+
 	var us settings.UserSettings
 
 	for _, feat := range features {

@@ -65,7 +65,12 @@ type testServer struct {
 
 func (*testServer) Running() bool       { return true }
 func (*testServer) StreamIndex() uint32 { return 42 }
-func (*testServer) Close()              {}
+
+func (server *testServer) Close() {
+	if server.reply != nil {
+		close(server.reply)
+	}
+}
 
 func (server *testServer) RawRequest(req proto.RequestArgs, _ proto.Reply) error {
 	server.request = req
@@ -76,10 +81,9 @@ func TestDrainMarkerEndsRead(t *testing.T) {
 	for _, want := range []error{nil, context.DeadlineExceeded} {
 		synctest.Test(t, func(t *testing.T) {
 			server := &testServer{reply: make(chan error)}
-			defer close(server.reply)
 			client := Client{
 				pc:     server,
-				strm:   server,
+				strm:   &testServer{},
 				ch:     make(chan []byte),
 				copied: make(chan struct{}),
 				check:  time.NewTicker(time.Hour),
@@ -124,6 +128,55 @@ func TestDrainMarkerEndsRead(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCancelPendingDrain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server := &testServer{reply: make(chan error)}
+		client := Client{
+			pc:     server,
+			strm:   &testServer{},
+			ch:     make(chan []byte),
+			copied: make(chan struct{}),
+			check:  time.NewTicker(time.Hour),
+		}
+
+		defer client.Close()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		drained := make(chan error, 1)
+		go func() {
+			drained <- client.Drain(ctx)
+		}()
+		var dst [4]byte
+		if _, err := client.Read(dst[:]); err != pulse.EndOfData {
+			t.Fatalf("drain marker: %v",
+				err)
+		}
+
+		synctest.Wait()
+		if server.request == nil {
+			t.Fatal("drain request not issued")
+		}
+
+		cancel()
+		synctest.Wait()
+		select {
+		case err := <-drained:
+			if err != context.Canceled {
+				t.Fatalf("drain after cancellation: %v",
+					err)
+			}
+		default:
+			t.Fatal("drain still waiting for a reply after cancellation")
+		}
+
+		select {
+		case <-server.reply:
+		default:
+			t.Fatal("pending drain request was not interrupted")
+		}
+	})
 }
 
 func TestCancelOutput(t *testing.T) {

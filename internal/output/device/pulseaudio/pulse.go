@@ -117,7 +117,26 @@ func (pa *Client) Drain(ctx context.Context) error {
 		return err
 	}
 
-	return pa.pc.RawRequest(&proto.DrainPlaybackStream{StreamIndex: pa.strm.StreamIndex()}, nil)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	closed := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		pa.pc.Close()
+		close(closed)
+	})
+	err := pa.pc.RawRequest(&proto.DrainPlaybackStream{StreamIndex: pa.strm.StreamIndex()}, nil)
+	if !stop() {
+		<-closed
+		pa.pc = nil
+	}
+
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+
+	return err
 }
 
 func (pa *Client) Read(p []byte) (int, error) {

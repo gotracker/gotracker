@@ -4,7 +4,6 @@ import (
 	"context"
 
 	deviceCommon "github.com/gotracker/gotracker/internal/output/device/common"
-	"github.com/gotracker/playback/output"
 )
 
 var (
@@ -13,11 +12,11 @@ var (
 
 type FileFactory func(settings deviceCommon.Settings) (File, error)
 
-type WrittenCallback func(data *output.PremixData)
+type WrittenCallback func(deviceCommon.Row)
 
 type File interface {
-	Play(in <-chan *output.PremixData, onWrittenCallback WrittenCallback) error
-	PlayWithCtx(ctx context.Context, in <-chan *output.PremixData, onWrittenCallback WrittenCallback) error
+	Play(in <-chan *deviceCommon.Buffer, onWrittenCallback WrittenCallback) error
+	PlayWithCtx(ctx context.Context, in <-chan *deviceCommon.Buffer, onWrittenCallback WrittenCallback) error
 	Close() error
 }
 

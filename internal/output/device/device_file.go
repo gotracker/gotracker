@@ -8,7 +8,6 @@ import (
 
 	deviceCommon "github.com/gotracker/gotracker/internal/output/device/common"
 	deviceFile "github.com/gotracker/gotracker/internal/output/device/file"
-	"github.com/gotracker/playback/output"
 )
 
 const fileName = "file"
@@ -27,20 +26,14 @@ func (fileDevice) Name() string {
 	return fileName
 }
 
-func (d *fileDevice) Play(in <-chan *output.PremixData) error {
-	var onWrittenCallback deviceFile.WrittenCallback
-	if d.onRowOutput != nil {
-		onWrittenCallback = func(data *output.PremixData) {
-			d.onRowOutput(deviceCommon.KindFile, data)
-		}
-	}
-	return d.processor.Play(in, onWrittenCallback)
+func (d *fileDevice) Play(in <-chan *deviceCommon.Buffer) error {
+	return d.PlayWithCtx(context.Background(), in)
 }
 
-func (d *fileDevice) PlayWithCtx(ctx context.Context, in <-chan *output.PremixData) error {
+func (d *fileDevice) PlayWithCtx(ctx context.Context, in <-chan *deviceCommon.Buffer) error {
 	var onWrittenCallback deviceFile.WrittenCallback
 	if d.onRowOutput != nil {
-		onWrittenCallback = func(data *output.PremixData) {
+		onWrittenCallback = func(data deviceCommon.Row) {
 			d.onRowOutput(deviceCommon.KindFile, data)
 		}
 	}

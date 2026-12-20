@@ -6,16 +6,13 @@ package device
 import (
 	"context"
 	"errors"
-	"io"
 
 	deviceCommon "github.com/gotracker/gotracker/internal/output/device/common"
 	"github.com/gotracker/playback/mixing"
 	"github.com/gotracker/playback/mixing/sampling"
-	"github.com/gotracker/playback/output"
 	directsound "github.com/heucuva/go-directsound"
 	win32 "github.com/heucuva/go-win32"
 	winmm "github.com/heucuva/go-winmm"
-	"golang.org/x/sys/windows"
 )
 
 const dsoundName = "directsound"
@@ -79,206 +76,168 @@ func newDSoundDevice(settings deviceCommon.Settings) (Device, error) {
 }
 
 // Play starts the wave output device playing
-func (d *dsoundDevice) Play(in <-chan *output.PremixData) error {
+func (d *dsoundDevice) Play(in <-chan *deviceCommon.Buffer) error {
 	return d.PlayWithCtx(context.Background(), in)
 }
 
 type playbackData struct {
-	event windows.Handle
-	row   *output.PremixData
-	pos   int
+	row deviceCommon.Row
+	pos int
 }
 
 type playbackBuffer struct {
-	buffer     *directsound.Buffer
-	notify     *directsound.Notify
-	rows       []playbackData
-	maxSamples int
-	writePos   int
+	buffer   *directsound.Buffer
+	events   []directsound.PositionNotify
+	rows     []playbackData
+	size     int
+	writePos int
 }
 
-func (p *playbackBuffer) Add(mix *mixing.Mixer, row *output.PremixData, pos int, size int, blockAlign int, panmixer mixing.PanMixer, format sampling.Format) (int, error) {
-	remaining := p.maxSamples - p.writePos
-	samples := row.SamplesLen - pos
-	if samples >= remaining {
-		samples = remaining
+func (p *playbackBuffer) write(pcm []byte, silence byte) (int, error) {
+	size := p.size - p.writePos
+	if pcm != nil {
+		size = min(size, len(pcm))
 	}
 
-	bufPos := p.writePos * blockAlign
-	segments, err := p.buffer.Lock(bufPos, samples*blockAlign)
+	segments, err := p.buffer.Lock(p.writePos, size)
 	if err != nil {
 		return 0, err
 	}
-	writeSegs := [][]byte{}
-	if pos > 0 {
-		front := make([]byte, pos*blockAlign)
-		writeSegs = append(writeSegs, front)
+
+	for _, segment := range segments {
+		if pcm == nil {
+			for idx := range segment {
+				segment[idx] = silence
+			}
+		} else {
+			pcm = pcm[copy(segment, pcm):]
+		}
 	}
-	writeSegs = append(writeSegs, segments...)
-	if samples < row.SamplesLen {
-		rem := row.SamplesLen - samples
-		rear := make([]byte, rem*blockAlign)
-		writeSegs = append(writeSegs, rear)
-	}
-	mix.FlattenTo(writeSegs, panmixer.NumChannels(), row.SamplesLen, row.Data, row.MixerVolume, format)
+
 	if err := p.buffer.Unlock(segments); err != nil {
 		return 0, err
 	}
 
-	p.writePos += samples
-	remaining -= samples
-	if remaining <= 0 {
-		err = io.EOF
-	}
-	return samples, err
+	p.writePos += size
+	return size, nil
 }
 
 // PlayWithCtx starts the wave output device playing
-func (d *dsoundDevice) PlayWithCtx(ctx context.Context, in <-chan *output.PremixData) error {
-	maxOutstanding := 3
-	maxOutstandingEvents := 1000
-
-	panmixer := mixing.GetPanMixer(d.mix.Channels)
-	if panmixer == nil {
+func (d *dsoundDevice) PlayWithCtx(ctx context.Context, in <-chan *deviceCommon.Buffer) error {
+	if mixing.GetPanMixer(d.mix.Channels) == nil {
 		return errors.New("invalid pan mixer - check channel count")
 	}
 
-	done := make(chan struct{}, 1)
-	defer close(done)
-
 	myCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-
-	events := []windows.Handle{}
-	availableEvents := make(chan windows.Handle, maxOutstandingEvents)
+	var buffers [3]playbackBuffer
+	available := make(chan *playbackBuffer, len(buffers))
+	ready := make(chan *playbackBuffer, len(buffers))
+	size := int(d.wfx.NSamplesPerSec/2) * int(d.wfx.NBlockAlign)
 	defer func() {
-		for _, event := range events {
-			win32.CloseHandle(event)
+		for _, buf := range buffers {
+			if buf.buffer != nil {
+				buf.buffer.Release()
+			}
+
+			for _, event := range buf.events {
+				win32.CloseHandle(event.EventNotify)
+			}
 		}
 	}()
-
-	playbackBuffers := make([]playbackBuffer, maxOutstanding)
-	playbackBufferSize := int(float64(d.wfx.NSamplesPerSec) * 0.5)
-	availableBuffers := make(chan *playbackBuffer, len(playbackBuffers))
-	defer close(availableBuffers)
-	for i := range playbackBuffers {
-		lpdsb, err := d.ds.CreateSoundBufferSecondary(d.wfx, playbackBufferSize*int(d.wfx.NBlockAlign))
+	for idx := range buffers {
+		secondary, err := d.ds.CreateSoundBufferSecondary(d.wfx, size)
 		if err != nil {
 			return err
 		}
-		playbackBuffers[i] = playbackBuffer{
-			buffer:     lpdsb,
-			maxSamples: playbackBufferSize,
-		}
-		availableBuffers <- &playbackBuffers[i]
+		buffers[idx] = playbackBuffer{buffer: secondary, size: size}
+		available <- &buffers[idx]
 	}
-	defer func() {
-		for _, pb := range playbackBuffers {
-			pb.buffer.Release()
-		}
-	}()
-
-	getAvailableEvent := func() (windows.Handle, error) {
-		select {
-		case event := <-availableEvents:
-			return event, nil
-		default:
-			event, err := win32.CreateEvent(nil, false, false, "")
-			if err != nil {
-				return event, err
-			}
-			events = append(events, event)
-			return event, nil
-		}
-	}
-
-	currentBuffer := <-availableBuffers
-
-	out := make(chan *playbackBuffer, maxOutstanding)
+	done := make(chan error, 1)
 	go func() {
-		defer close(out)
-		defer cancel()
-		for {
-			select {
-			case <-myCtx.Done():
-				return
-			case row, ok := <-in:
-				if !ok {
-					return
-				}
-
-				size := row.SamplesLen
-				pos := 0
-
-				blockAlign := int(d.wfx.NBlockAlign)
-				if size > 0 {
-					event, err := getAvailableEvent()
-					if err != nil {
-						panic(err)
-					}
-					currentBuffer.rows = append(currentBuffer.rows, playbackData{
-						event: event,
-						row:   row,
-						pos:   currentBuffer.writePos * blockAlign,
-					})
-				}
-				for size > 0 {
-					n, err := currentBuffer.Add(&d.mix, row, pos, row.SamplesLen, blockAlign, panmixer, d.sampFmt)
-					size -= n
-					pos += n
-					if err != nil {
-						if !errors.Is(err, io.EOF) {
-							panic(err)
-						}
-						currentBuffer.writePos = 0
-						out <- currentBuffer
-						currentBuffer = <-availableBuffers
-					}
-				}
-			}
-		}
+		defer close(ready)
+		done <- d.fillBuffers(myCtx, in, available, ready)
 	}()
-	for buffer := range out {
-		endEvent, err := getAvailableEvent()
-		if err != nil {
+	for buf := range ready {
+		if err := d.playWaveBuffer(buf); err != nil {
+			cancel()
+			<-done
 			return err
 		}
-		if err := d.playWaveBuffer(buffer, endEvent); err != nil {
-			return err
-		}
-		for _, n := range buffer.rows {
-			availableEvents <- n.event
-		}
-		availableEvents <- endEvent
-		buffer.rows = []playbackData{}
-		availableBuffers <- buffer
+		clear(buf.rows)
+		buf.rows = buf.rows[:0]
+		buf.writePos = 0
+		available <- buf
 	}
-	done <- struct{}{}
-	return nil
+	return <-done
 }
 
-func (d *dsoundDevice) playWaveBuffer(p *playbackBuffer, endEvent windows.Handle) error {
+func (d *dsoundDevice) fillBuffers(ctx context.Context, in <-chan *deviceCommon.Buffer, available <-chan *playbackBuffer, ready chan<- *playbackBuffer) error {
+	buf := <-available
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case row, ok := <-in:
+			if !ok {
+				if buf.writePos != 0 {
+					var silence byte
+					if d.sampFmt == sampling.Format8BitUnsigned {
+						silence = 128
+					}
+					if _, err := buf.write(nil, silence); err != nil {
+						return err
+					}
+					ready <- buf
+				}
+				return nil
+			}
+			pcm := row.PCM(d.mix.Channels, d.sampFmt)
+			if len(pcm) > 0 {
+				buf.rows = append(buf.rows, playbackData{row: row.Row, pos: buf.writePos})
+			}
+			for len(pcm) > 0 {
+				written, err := buf.write(pcm, 0)
+				if err != nil {
+					row.Release()
+					return err
+				}
+				pcm = pcm[written:]
+				if buf.writePos == buf.size {
+					ready <- buf
+					select {
+					case <-ctx.Done():
+						row.Release()
+						return ctx.Err()
+					case buf = <-available:
+					}
+				}
+			}
+			row.Release()
+		}
+	}
+}
+
+func (d *dsoundDevice) playWaveBuffer(p *playbackBuffer) error {
 	notify, err := p.buffer.GetNotify()
 	if err != nil {
 		return err
 	}
 	defer notify.Release()
 
-	pn := []directsound.PositionNotify{}
-
-	for _, n := range p.rows {
-		pn = append(pn, directsound.PositionNotify{
-			Offset:      uint32(n.pos),
-			EventNotify: n.event,
-		})
+	for len(p.events) <= len(p.rows) {
+		event, err := win32.CreateEvent(nil, false, false, "")
+		if err != nil {
+			return err
+		}
+		p.events = append(p.events, directsound.PositionNotify{EventNotify: event})
 	}
-
-	pn = append(pn, directsound.PositionNotify{
-		Offset:      directsound.DSBPN_OFFSETSTOP,
-		EventNotify: endEvent,
-	})
-
-	if err := notify.SetNotificationPositions(pn); err != nil {
+	for idx, row := range p.rows {
+		p.events[idx].Offset = uint32(row.pos)
+	}
+	end := len(p.rows)
+	p.events[end].Offset = directsound.DSBPN_OFFSETSTOP
+	if err := notify.SetNotificationPositions(p.events[:end+1]); err != nil {
 		return err
 	}
 
@@ -287,15 +246,15 @@ func (d *dsoundDevice) playWaveBuffer(p *playbackBuffer, endEvent windows.Handle
 		return err
 	}
 
-	for _, n := range p.rows {
-		if d.onRowOutput != nil {
-			d.onRowOutput(deviceCommon.KindSoundCard, n.row)
-		}
-		if err := win32.WaitForSingleObjectInfinite(n.event); err != nil {
+	for idx, row := range p.rows {
+		if err := win32.WaitForSingleObjectInfinite(p.events[idx].EventNotify); err != nil {
 			return err
 		}
+		if d.onRowOutput != nil {
+			d.onRowOutput(deviceCommon.KindSoundCard, row.row)
+		}
 	}
-	return win32.WaitForSingleObjectInfinite(endEvent)
+	return win32.WaitForSingleObjectInfinite(p.events[end].EventNotify)
 }
 
 // Close closes the wave output device

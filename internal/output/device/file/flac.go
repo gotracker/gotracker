@@ -15,7 +15,6 @@ import (
 
 	deviceCommon "github.com/gotracker/gotracker/internal/output/device/common"
 	"github.com/gotracker/playback/mixing"
-	"github.com/gotracker/playback/output"
 )
 
 type fileFlac struct {
@@ -50,12 +49,12 @@ func newFileFlacDevice(settings deviceCommon.Settings) (File, error) {
 }
 
 // Play starts the wave output device playing
-func (d *fileFlac) Play(in <-chan *output.PremixData, onWrittenCallback WrittenCallback) error {
+func (d *fileFlac) Play(in <-chan *deviceCommon.Buffer, onWrittenCallback WrittenCallback) error {
 	return d.PlayWithCtx(context.Background(), in, onWrittenCallback)
 }
 
 // PlayWithCtx starts the wave output device playing
-func (d *fileFlac) PlayWithCtx(ctx context.Context, in <-chan *output.PremixData, onWrittenCallback WrittenCallback) error {
+func (d *fileFlac) PlayWithCtx(ctx context.Context, in <-chan *deviceCommon.Buffer, onWrittenCallback WrittenCallback) error {
 	w := bufio.NewWriter(d.f)
 	d.w = w
 	// Encode FLAC stream.
@@ -70,7 +69,6 @@ func (d *fileFlac) PlayWithCtx(ctx context.Context, in <-chan *output.PremixData
 	if err != nil {
 		return err
 	}
-	defer enc.Close()
 
 	panmixer := mixing.GetPanMixer(d.mix.Channels)
 	if panmixer == nil {
@@ -87,37 +85,49 @@ func (d *fileFlac) PlayWithCtx(ctx context.Context, in <-chan *output.PremixData
 		channels = frame.ChannelsLRLsRs
 	}
 
-	myCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	subframes := make([]*frame.Subframe, d.mix.Channels)
+	for idx := range subframes {
+		subframes[idx] = new(frame.Subframe)
+	}
 
 	for {
 		select {
-		case <-myCtx.Done():
-			return myCtx.Err()
+		case <-ctx.Done():
+			return errors.Join(ctx.Err(), enc.Close())
 		case row, ok := <-in:
 			if !ok {
-				return nil
+				return enc.Close()
 			}
-			mixedData := d.mix.FlattenToInts(panmixer.NumChannels(), row.SamplesLen, d.bitsPerSample, row.Data, row.MixerVolume)
-			subframes := make([]*frame.Subframe, d.mix.Channels)
-			for i := range subframes {
-				subframe := &frame.Subframe{
+
+			metadata := row.Row
+			if row.SamplesLen == 0 {
+				row.Release()
+				if onWrittenCallback != nil {
+					onWrittenCallback(metadata)
+				}
+
+				continue
+			}
+
+			mixedData := row.Ints(panmixer.NumChannels(), d.bitsPerSample)
+			for idx, subframe := range subframes {
+				*subframe = frame.Subframe{
 					SubHeader: frame.SubHeader{
 						Pred: frame.PredVerbatim,
 					},
-					Samples:  mixedData[i],
+					Samples:  mixedData[idx],
 					NSamples: row.SamplesLen,
 				}
-				subframes[i] = subframe
-			}
-			for _, subframe := range subframes {
+
 				sample := subframe.Samples[0]
 				constant := true
 				for _, s := range subframe.Samples[1:] {
 					if sample != s {
 						constant = false
+						break
 					}
 				}
+
 				if constant {
 					subframe.SubHeader.Pred = frame.PredConstant
 				}
@@ -133,11 +143,14 @@ func (d *fileFlac) PlayWithCtx(ctx context.Context, in <-chan *output.PremixData
 				},
 				Subframes: subframes,
 			}
-			if err := enc.WriteFrame(fr); err != nil {
-				return err
+			err := enc.WriteFrame(fr)
+			row.Release()
+			if err != nil {
+				return errors.Join(err, enc.Close())
 			}
+
 			if onWrittenCallback != nil {
-				onWrittenCallback(row)
+				onWrittenCallback(metadata)
 			}
 		}
 	}
@@ -145,11 +158,9 @@ func (d *fileFlac) PlayWithCtx(ctx context.Context, in <-chan *output.PremixData
 
 // Close closes the wave output device
 func (d *fileFlac) Close() error {
-	if err := d.w.Flush(); err != nil {
-		return err
-	}
+	err := d.w.Flush()
 	d.w = nil
-	return d.f.Close()
+	return errors.Join(err, d.f.Close())
 }
 
 func init() {

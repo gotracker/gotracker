@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/gotracker/playback/player/machine"
@@ -42,6 +41,7 @@ type Player struct {
 	cancel         context.CancelCauseFunc
 	state          playerState
 	opCh           chan playerOp
+	done           chan struct{}
 	lastUpdateTime time.Time
 	m              machine.MachineTicker
 	s              *sampler.Sampler
@@ -64,6 +64,7 @@ func NewPlayer(ctx context.Context, tickInterval time.Duration) (*Player, error)
 		cancel: cancel,
 		state:  playerStateIdle,
 		opCh:   make(chan playerOp, 1),
+		done:   make(chan struct{}),
 	}
 
 	if tickInterval != time.Duration(0) {
@@ -77,7 +78,7 @@ func NewPlayer(ctx context.Context, tickInterval time.Duration) (*Player, error)
 
 	go func() {
 		defer func() {
-			close(p.opCh)
+			close(p.done)
 
 			if p.ticker != nil {
 				p.ticker.Stop()
@@ -109,26 +110,24 @@ func (p *Player) Play(m machine.MachineTicker, out *sampler.Sampler, tracer trac
 }
 
 func (p *Player) enqueueAndAwaitResponse(op playerOperation) error {
-	var (
-		wg     sync.WaitGroup
-		result error
-	)
-
-	wg.Add(1)
-	p.opCh <- playerOp{
-		op: op,
-		response: func(err error) {
-			defer wg.Done()
-			result = err
-		},
+	result := make(chan error, 1)
+	select {
+	case p.opCh <- playerOp{op: op, response: func(err error) { result <- err }}:
+	case <-p.done:
+		return p.WaitUntilDone()
 	}
-	wg.Wait()
-	return result
+
+	select {
+	case err := <-result:
+		return err
+	case <-p.done:
+		return p.WaitUntilDone()
+	}
 }
 
 // WaitUntilDone waits until the player is done
 func (p *Player) WaitUntilDone() error {
-	<-p.ctx.Done()
+	<-p.done
 	if err := p.ctx.Err(); err != nil {
 		switch {
 		case errors.Is(err, song.ErrStopSong):
@@ -261,6 +260,10 @@ func (p *Player) update(delta time.Duration) error {
 	firstSet := false
 
 	for !firstSet || remaining < first {
+		if err := p.ctx.Err(); err != nil {
+			return err
+		}
+
 		if err := func() error {
 			defer func() {
 				if p.tracer != nil {

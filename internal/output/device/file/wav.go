@@ -10,7 +10,6 @@ import (
 	deviceCommon "github.com/gotracker/gotracker/internal/output/device/common"
 	"github.com/gotracker/playback/mixing"
 	"github.com/gotracker/playback/mixing/sampling"
-	"github.com/gotracker/playback/output"
 )
 
 type fileWav struct {
@@ -106,12 +105,12 @@ func newFileWavDevice(settings deviceCommon.Settings) (File, error) {
 }
 
 // Play starts the wave output device playing
-func (d *fileWav) Play(in <-chan *output.PremixData, onWrittenCallback WrittenCallback) error {
+func (d *fileWav) Play(in <-chan *deviceCommon.Buffer, onWrittenCallback WrittenCallback) error {
 	return d.PlayWithCtx(context.Background(), in, onWrittenCallback)
 }
 
 // PlayWithCtx starts the wave output device playing
-func (d *fileWav) PlayWithCtx(ctx context.Context, in <-chan *output.PremixData, onWrittenCallback WrittenCallback) error {
+func (d *fileWav) PlayWithCtx(ctx context.Context, in <-chan *deviceCommon.Buffer, onWrittenCallback WrittenCallback) error {
 	panmixer := mixing.GetPanMixer(d.mix.Channels)
 	if panmixer == nil {
 		return errors.New("invalid pan mixer - check channel count")
@@ -128,14 +127,17 @@ func (d *fileWav) PlayWithCtx(ctx context.Context, in <-chan *output.PremixData,
 			if !ok {
 				return nil
 			}
-			mixedData := d.mix.Flatten(row.SamplesLen, row.Data, row.MixerVolume, d.sampFmt)
-			sz, err := d.w.Write(mixedData)
+
+			metadata := row.Row
+			sz, err := d.w.Write(row.PCM(d.mix.Channels, d.sampFmt))
+			row.Release()
 			if err != nil {
 				return err
 			}
+
 			d.sz += uint32(sz)
 			if onWrittenCallback != nil {
-				onWrittenCallback(row)
+				onWrittenCallback(metadata)
 			}
 		}
 	}
@@ -143,25 +145,18 @@ func (d *fileWav) PlayWithCtx(ctx context.Context, in <-chan *output.PremixData,
 
 // Close closes the wave output device
 func (d *fileWav) Close() error {
-	d.w.Flush()
-	chunkSize := 36 + d.sz
-	if _, err := d.f.Seek(wavFileChunkSizePos, 0); err != nil {
-		return err
-	}
-	if err := binary.Write(d.w, binary.LittleEndian, uint32(chunkSize)); err != nil { // ChunkSize
-		return err
-	}
-	if _, err := d.f.Seek(wavFileSubchunk2SizePos, 0); err != nil {
-		return err
-	}
-	if err := binary.Write(d.w, binary.LittleEndian, uint32(d.sz)); err != nil { // Subchunk2Size
-		return err
-	}
-	if err := d.w.Flush(); err != nil {
-		return err
+	err := d.w.Flush()
+	if err == nil {
+		var size [4]byte
+		binary.LittleEndian.PutUint32(size[:], 36+d.sz)
+		_, err = d.f.WriteAt(size[:], wavFileChunkSizePos)
+		if err == nil {
+			binary.LittleEndian.PutUint32(size[:], d.sz)
+			_, err = d.f.WriteAt(size[:], wavFileSubchunk2SizePos)
+		}
 	}
 	d.w = nil
-	return d.f.Close()
+	return errors.Join(err, d.f.Close())
 }
 
 func init() {

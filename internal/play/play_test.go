@@ -3,19 +3,29 @@ package play
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
+	"io"
+	"log"
+	"os"
+	"path/filepath"
 	"runtime"
 	"testing"
 	"time"
 
+	"github.com/gotracker/gotracker/internal/host"
 	deviceCommon "github.com/gotracker/gotracker/internal/output/device/common"
 	"github.com/gotracker/gotracker/internal/playlist"
+	"github.com/gotracker/playback/filter"
 	"github.com/gotracker/playback/mixing"
 	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/output"
 	"github.com/gotracker/playback/player/machine"
+	machineSettings "github.com/gotracker/playback/player/machine/settings"
 	"github.com/gotracker/playback/player/render"
 	"github.com/gotracker/playback/player/sampler"
+	"github.com/gotracker/playback/plugin"
+	"github.com/gotracker/playback/song"
 	"github.com/gotracker/playback/tracing"
 )
 
@@ -42,6 +52,101 @@ func TestRenderWorkers(t *testing.T) {
 					requested,
 					got,
 					want)
+			}
+		}
+	}
+}
+
+type capturePort struct {
+	opened, closed int
+	stop, done     chan struct{}
+}
+
+func (*capturePort) ListAudio(bool) ([]string, error) { return []string{"loop"}, nil }
+
+func (port *capturePort) OpenAudio(route host.AudioRoute, stream *host.Stream) (io.Closer, error) {
+	port.opened++
+	port.stop, port.done = make(chan struct{}), make(chan struct{})
+	fill := func(count int) {
+		for range count {
+			stream.Capture(mixing.StereoFrame{.5, -.5})
+		}
+	}
+
+	fill(route.Buffer)
+	go func() {
+		defer close(port.done)
+		ticker := time.NewTicker(5 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-port.stop:
+				return
+			case <-ticker.C:
+				fill(route.Rate / 200)
+			}
+		}
+	}()
+	return port, nil
+}
+
+func (port *capturePort) Close() error {
+	close(port.stop)
+	<-port.done
+	port.closed++
+	return nil
+}
+
+func TestLiveFileCapture(t *testing.T) {
+	previous := host.SystemAudio
+	defer func() { host.SystemAudio = previous }()
+	port := &capturePort{}
+	host.SystemAudio = port
+	dir := t.TempDir()
+	profile := filepath.Join(dir, "routes.yaml")
+	data := []byte("studio:\n  slots: {1: synth}\n  routes:\n    synth:\n      approved: true\n      audio: {return: loop, buffer: 4800, tail: 480, master: true}\n")
+	if err := os.WriteFile(profile, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var offlineFrames int
+	for _, live := range []bool{false, true} {
+		list := playlist.New()
+		entry := playlist.Song{Filepath: "../../test/ode_to_protracker.mod"}
+		entry.End.Order.Set(0)
+		entry.End.Row.Set(1)
+		list.Add(entry)
+		settings := Settings{Routes: profile, Profile: "studio", RecordLive: live, StrictRoutes: live, NumPremixBuffers: 2}
+		cfg := deviceCommon.Settings{Name: "file", Filepath: filepath.Join(dir, "capture.wav"), Channels: 2, SamplesPerSecond: 48000, BitsPerSample: 16, StereoSeparation: 100}
+		var diagnostic bytes.Buffer
+		played, err := Playlist(list, nil, &settings, &cfg, &DebugSettings{}, log.New(&diagnostic, "", 0))
+		if err != nil || !played {
+			t.Fatal(live, err, diagnostic.String())
+		}
+
+		wav, err := os.ReadFile(cfg.Filepath)
+		if err != nil || len(wav) <= 44 || int(binary.LittleEndian.Uint32(wav[40:])) != len(wav)-44 {
+			t.Fatal(err, len(wav))
+		}
+
+		frames := (len(wav) - 44) / 4
+		if !live {
+			if port.opened != 0 || !bytes.Contains(diagnostic.Bytes(), []byte("live route disabled")) {
+				t.Fatal("offline device access", port.opened, diagnostic.String())
+			}
+
+			offlineFrames = frames
+			continue
+		}
+
+		if port.opened != 1 || port.closed != 1 || frames != offlineFrames+4800+480 {
+			t.Fatal("capture length or lifetime", offlineFrames, frames, port.opened, port.closed, diagnostic.String())
+		}
+
+		for _, frame := range []int{0, offlineFrames, frames - 1} {
+			pair := wav[44+frame*4:]
+			if int16(binary.LittleEndian.Uint16(pair)) <= 0 || int16(binary.LittleEndian.Uint16(pair[2:])) >= 0 {
+				t.Fatal("missing stereo capture", frame, pair[:4])
 			}
 		}
 	}
@@ -155,6 +260,91 @@ func TestQueuedPCM(t *testing.T) {
 	}
 }
 
+type transportLog []plugin.Transport
+
+type routeProbe struct {
+	opened, closed int
+	fail           bool
+}
+
+func (probe *routeProbe) OpenSlot(number uint32, saved *filter.SavedPlugin, mix *filter.SlotMix) (plugin.Processor, bool, error) {
+	if number == 2 && probe.fail {
+		return nil, true, errors.New("setup failure")
+	}
+
+	if number != 1 {
+		return nil, false, nil
+	}
+
+	probe.opened++
+	return probe, true, nil
+}
+
+func (probe *routeProbe) Process(input, output []mixing.StereoFrame, ctx plugin.Context) {
+	copy(output, input)
+}
+
+func (probe *routeProbe) PendingFrames() int             { return 0 }
+func (probe *routeProbe) SetParameter(int, float32) bool { return false }
+
+func (probe *routeProbe) Close() error {
+	probe.closed++
+	return nil
+}
+
+func (log *transportLog) SetTransport(pos plugin.Transport) { *log = append(*log, pos) }
+
+func TestEntryTransport(t *testing.T) {
+	probe := &routeProbe{}
+	queue := newRenderer(t.Context(), 2)
+	list := playlist.New()
+	var logs [2]transportLog
+	for range logs {
+		list.Add(playlist.Song{Filepath: "../../test/ode_to_protracker.mod"})
+	}
+
+	queue.configure = func(us *machineSettings.UserSettings, data song.Data) error {
+		if us.Transport.Observer != nil {
+			t.Fatal("prior entry retained")
+		}
+
+		us.Transport.Observer = &logs[queue.song]
+		us.SlotHost = probe
+		return nil
+	}
+
+	err := queue.renderSongs(list, nil, &Settings{RenderWorkers: 2}, &deviceCommon.Settings{Channels: 2, SamplesPerSecond: 48000}, func(engine machine.MachineTicker, cfg *deviceCommon.Settings, out *sampler.Sampler, interval time.Duration, tracer tracing.Tracer) error {
+		for range 2 {
+			if err := engine.Tick(out); err != nil {
+				return err
+			}
+		}
+
+		for range 2 {
+			(<-queue.outBufs).Release()
+		}
+
+		if queue.song == 1 {
+			return errors.New("failed playback")
+		}
+
+		return nil
+	})
+	if err != nil || queue.queued.Load() != 0 {
+		t.Fatal(err, queue.queued.Load())
+	}
+
+	if probe.opened != 2 || probe.closed != 2 {
+		t.Fatal(probe)
+	}
+
+	for entry, log := range logs {
+		if len(log) != 3 || log[0].Transition != plugin.Start || log[1].AudibleFrame != 0 || log[1].Frame != int64(log[0].Frames) || log[2].Transition != []plugin.Transition{plugin.Stop, plugin.End}[entry] {
+			t.Fatal(log)
+		}
+	}
+}
+
 func TestQueueCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancelCause(t.Context())
 	queue := newRenderer(ctx, 1)
@@ -171,4 +361,16 @@ func TestQueueCancellation(t *testing.T) {
 	}
 
 	buf.Release()
+}
+
+func TestPartialHostCleanup(t *testing.T) {
+	probe := &routeProbe{fail: true}
+	queue := newRenderer(t.Context(), 1)
+	queue.configure = func(us *machineSettings.UserSettings, data song.Data) error { us.SlotHost = probe; return nil }
+	list := playlist.New()
+	list.Add(playlist.Song{Filepath: "../../test/ode_to_protracker.mod"})
+	err := queue.renderSongs(list, nil, &Settings{}, &deviceCommon.Settings{Channels: 2, SamplesPerSecond: 48000}, nil)
+	if err == nil || probe.opened != 1 || probe.closed != 1 {
+		t.Fatal(err, probe)
+	}
 }

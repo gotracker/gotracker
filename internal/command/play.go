@@ -60,38 +60,6 @@ var logger = config.NewConfig(logging.Squelchable{
 	Squelch: false,
 })
 
-func init() {
-	output.Setup()
-
-	playOutputSettings.Get().Name = output.DefaultOutputDeviceName
-
-	if err := playSettings.Overlay(config.StandardOverlays...).Update(playCmd); err != nil {
-		panic(err)
-	}
-
-	if err := playOutputSettings.Overlay(config.StandardOverlays...).Update(playCmd); err != nil {
-		panic(err)
-	}
-
-	if err := logger.Overlay(config.StandardOverlays...).Update(playCmd); err != nil {
-		panic(err)
-	}
-
-	registerPlayFlags(playCmd)
-
-	rootCmd.AddCommand(playCmd)
-}
-
-func registerPlayFlags(cmd *cobra.Command) {
-	if cmd == nil {
-		return
-	}
-
-	if err := playFlags.Overlay(config.StandardOverlays...).Update(cmd); err != nil {
-		panic(err)
-	}
-}
-
 var playCmd = &cobra.Command{
 	Use:   "play [flags] <file(s)>",
 	Short: "Play a tracked music file using Gotracker",
@@ -186,4 +154,36 @@ func playSongs(pl *playlist.Playlist) (bool, error) {
 	features = append(features, feature.UseNativeSampleFormat(!cfg.DisableNativeSamples))
 
 	return play.Playlist(pl, features, playSettings.Get(), playOutputSettings.Get(), playDebugSettings.Get(), logger.Get())
+}
+
+func registerPlayFlags(cmd *cobra.Command) {
+	if cmd == nil {
+		return
+	}
+
+	if err := playFlags.Overlay(config.StandardOverlays...).Update(cmd); err != nil {
+		panic(err)
+	}
+}
+
+func init() {
+	output.Setup()
+
+	playOutputSettings.Get().Name = output.DefaultOutputDeviceName
+
+	if err := playSettings.Overlay(config.StandardOverlays...).Update(playCmd); err != nil {
+		panic(err)
+	}
+
+	if err := playOutputSettings.Overlay(config.StandardOverlays...).Update(playCmd); err != nil {
+		panic(err)
+	}
+
+	if err := logger.Overlay(config.StandardOverlays...).Update(playCmd); err != nil {
+		panic(err)
+	}
+
+	registerPlayFlags(playCmd)
+
+	rootCmd.AddCommand(playCmd)
 }

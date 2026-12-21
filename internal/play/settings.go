@@ -3,12 +3,16 @@ package play
 import "runtime"
 
 type Settings struct {
-	NumPremixBuffers    int  `pflag:"num-buffers" env:"num_buffers" usage:"maximum number of outstanding output buffers"`
-	RenderWorkers       int  `pflag:"render-workers" env:"render_workers" usage:"total render workers including the caller (1 = inline only)"`
-	DisableBlockVoices  bool `pflag:"disable-block-voices" env:"disable_block_voices" usage:"render voices one sample at a time instead of in blocks"`
-	CubicInterpolation  bool `pflag:"cubic-interpolation" env:"cubic_interpolation" usage:"use four-point cubic instead of linear PCM interpolation"`
-	ITLongChannelOutput bool `pflag:"it-long" env:"it_long" usage:"enable Impulse Tracker long channel display"`
-	ITEnableNNA         bool `pflag:"it-enable-nna" env:"it_enable_nna" usage:"enable Impulse Tracker New Note Actions"`
+	Routes              string `pflag:"routes" env:"routes" usage:"YAML file containing approved route profiles"`
+	Profile             string `pflag:"route-profile" env:"route_profile" usage:"name of the route profile to enable"`
+	StrictRoutes        bool   `pflag:"strict-routes" env:"strict_routes" usage:"fail on unavailable routes"`
+	RecordLive          bool   `pflag:"record-live" env:"-" usage:"enable live routes during real-time file recording"`
+	NumPremixBuffers    int    `pflag:"num-buffers" env:"num_buffers" usage:"maximum number of outstanding output buffers"`
+	RenderWorkers       int    `pflag:"render-workers" env:"render_workers" usage:"total render workers including the caller (1 = inline only)"`
+	DisableBlockVoices  bool   `pflag:"disable-block-voices" env:"disable_block_voices" usage:"render voices one sample at a time instead of in blocks"`
+	CubicInterpolation  bool   `pflag:"cubic-interpolation" env:"cubic_interpolation" usage:"use four-point cubic instead of linear PCM interpolation"`
+	ITLongChannelOutput bool   `pflag:"it-long" env:"it_long" usage:"enable Impulse Tracker long channel display"`
+	ITEnableNNA         bool   `pflag:"it-enable-nna" env:"it_enable_nna" usage:"enable Impulse Tracker New Note Actions"`
 }
 
 func DefaultRenderWorkers() int {

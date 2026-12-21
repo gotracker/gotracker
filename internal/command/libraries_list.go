@@ -118,6 +118,64 @@ var librariesList = []libraryInfo{
 	},
 }
 
+var librariesListCmd = &cobra.Command{
+	Use:   "list",
+	Short: "List the libraries used in Gotracker",
+	Long:  `List the libraries used in Gotracker`,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		nameIdx := make(map[string]int)
+		var names []string
+
+		for idx, lib := range librariesList {
+			nameIdx[lib.Name] = idx
+			names = append(names, lib.Name)
+		}
+
+		sort.Strings(names)
+
+		var fields []string
+		if libListFieldName {
+			fields = append(fields, "Name")
+		}
+
+		if libListFieldPackage {
+			fields = append(fields, "Package")
+		}
+
+		if libListFieldHomepage {
+			fields = append(fields, "Homepage")
+		}
+
+		if libListFieldLicense {
+			fields = append(fields, "License")
+		}
+
+		if len(fields) == 0 {
+			return nil
+		}
+
+		tw := tabwriter.NewWriter(os.Stdout, 0, 8, 0, '\t', 0)
+		fmt.Fprintln(tw, strings.Join(fields, "\t"))
+		for _, name := range names {
+			idx := nameIdx[name]
+			lib := librariesList[idx]
+			v := reflect.ValueOf(lib)
+
+			for i, field := range fields {
+				if i != 0 {
+					fmt.Fprint(tw, "\t")
+				}
+				vf := v.FieldByName(field)
+				fmt.Fprint(tw, vf.Interface())
+			}
+
+			fmt.Fprintln(tw)
+		}
+
+		return tw.Flush()
+	},
+}
+
 func init() {
 	if flags := librariesListCmd.Flags(); flags != nil {
 		flags.BoolVarP(&libListFieldName, "name", "n", libListFieldName, "display library name")
@@ -125,60 +183,6 @@ func init() {
 		flags.BoolVarP(&libListFieldPackage, "package", "p", libListFieldPackage, "display library package")
 		flags.BoolVarP(&libListFieldLicense, "license", "l", libListFieldLicense, "display library license type")
 	}
+
 	librariesCmd.AddCommand(librariesListCmd)
 }
-
-var (
-	librariesListCmd = &cobra.Command{
-		Use:   "list",
-		Short: "List the libraries used in Gotracker",
-		Long:  `List the libraries used in Gotracker`,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			nameIdx := make(map[string]int)
-			var names []string
-
-			for idx, lib := range librariesList {
-				nameIdx[lib.Name] = idx
-				names = append(names, lib.Name)
-			}
-
-			sort.Strings(names)
-
-			var fields []string
-			if libListFieldName {
-				fields = append(fields, "Name")
-			}
-			if libListFieldPackage {
-				fields = append(fields, "Package")
-			}
-			if libListFieldHomepage {
-				fields = append(fields, "Homepage")
-			}
-			if libListFieldLicense {
-				fields = append(fields, "License")
-			}
-
-			if len(fields) == 0 {
-				return nil
-			}
-
-			tw := tabwriter.NewWriter(os.Stdout, 0, 8, 0, '\t', 0)
-			fmt.Fprintln(tw, strings.Join(fields, "\t"))
-			for _, name := range names {
-				idx := nameIdx[name]
-				lib := librariesList[idx]
-				v := reflect.ValueOf(lib)
-
-				for i, field := range fields {
-					if i != 0 {
-						fmt.Fprint(tw, "\t")
-					}
-					vf := v.FieldByName(field)
-					fmt.Fprint(tw, vf.Interface())
-				}
-				fmt.Fprintln(tw)
-			}
-			return tw.Flush()
-		},
-	}
-)

@@ -2,6 +2,7 @@ package common
 
 import (
 	"slices"
+	"sync/atomic"
 
 	"github.com/gotracker/playback/mixing"
 	"github.com/gotracker/playback/mixing/sampling"
@@ -17,6 +18,7 @@ type Row struct {
 }
 
 type Buffer struct {
+	queued     *atomic.Int64
 	Row        Row
 	SamplesLen int
 	free       chan<- *Buffer
@@ -38,7 +40,22 @@ func NewBuffers(count int) <-chan *Buffer {
 	return free
 }
 
+func (buf *Buffer) Track(counter *atomic.Int64) {
+	buf.queued = counter
+	counter.Add(int64(buf.SamplesLen))
+}
+
+func (buf *Buffer) Transfer() *atomic.Int64 {
+	queued := buf.queued
+	buf.queued = nil
+	return queued
+}
+
 func (buf *Buffer) Release() {
+	if queued := buf.Transfer(); queued != nil {
+		queued.Add(-int64(buf.SamplesLen))
+	}
+
 	buf.Row = Row{}
 	buf.free <- buf
 }

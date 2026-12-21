@@ -18,67 +18,60 @@ var (
 	deviceListFormat    string = "human"
 )
 
-func init() {
-	if flags := deviceListCmd.Flags(); flags != nil {
-		flags.BoolVarP(&deviceListAddHeader, "add-header", "H", deviceListAddHeader, "add header row(s) for formats that support it")
-		flags.StringVarP(&deviceListFormat, "format", "f", deviceListFormat, "format of output {human, csv, json}")
-	}
+var deviceListCmd = &cobra.Command{
+	Use:   "list",
+	Short: "List the available output devices",
+	Long:  `List the available output devices.`,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		var pmap []map[string]output.DeviceInfo
+		for k, v := range output.GetOutputDevices() {
+			for v.Priority >= len(pmap) {
+				pmap = append(pmap, make(map[string]output.DeviceInfo))
+			}
+			pmap[v.Priority][k] = v
+		}
 
-	deviceCmd.AddCommand(deviceListCmd)
+		var err error
+		switch deviceListFormat {
+		case "json":
+			jw := json.NewEncoder(os.Stdout)
+			list := []map[string]any{}
+			if err = deviceListSerialized(pmap, func(vals map[string]any) error {
+				list = append(list, vals)
+				return nil
+			}); err != nil {
+				break
+			}
+
+			err = jw.Encode(list)
+		case "csv":
+			fieldOrder := []string{"device", "kind", "priority", "is_default"}
+			cw := csv.NewWriter(os.Stdout)
+			if deviceListAddHeader {
+				if err = cw.Write(fieldOrder); err != nil {
+					break
+				}
+			}
+
+			if err = deviceListSerialized(pmap, func(vals map[string]any) error {
+				var fields []string
+				for _, f := range fieldOrder {
+					fields = append(fields, fmt.Sprint(vals[f]))
+				}
+
+				return cw.Write(fields)
+			}); err != nil {
+				break
+			}
+
+			cw.Flush()
+		default:
+			err = deviceListHuman(pmap)
+		}
+
+		return err
+	},
 }
-
-var (
-	deviceListCmd = &cobra.Command{
-		Use:   "list",
-		Short: "List the available output devices",
-		Long:  `List the available output devices.`,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			var pmap []map[string]output.DeviceInfo
-			for k, v := range output.GetOutputDevices() {
-				for v.Priority >= len(pmap) {
-					pmap = append(pmap, make(map[string]output.DeviceInfo))
-				}
-				pmap[v.Priority][k] = v
-			}
-
-			var err error
-			switch deviceListFormat {
-			case "json":
-				jw := json.NewEncoder(os.Stdout)
-				list := []map[string]any{}
-				if err = deviceListSerialized(pmap, func(vals map[string]any) error {
-					list = append(list, vals)
-					return nil
-				}); err != nil {
-					break
-				}
-				err = jw.Encode(list)
-			case "csv":
-				fieldOrder := []string{"device", "kind", "priority", "is_default"}
-				cw := csv.NewWriter(os.Stdout)
-				if deviceListAddHeader {
-					if err = cw.Write(fieldOrder); err != nil {
-						break
-					}
-				}
-				if err = deviceListSerialized(pmap, func(vals map[string]any) error {
-					var fields []string
-					for _, f := range fieldOrder {
-						fields = append(fields, fmt.Sprint(vals[f]))
-					}
-					return cw.Write(fields)
-				}); err != nil {
-					break
-				}
-				cw.Flush()
-			default:
-				err = deviceListHuman(pmap)
-			}
-
-			return err
-		},
-	}
-)
 
 type recordFunc func(vals map[string]any) error
 
@@ -139,4 +132,13 @@ func deviceListHuman(pmap []map[string]output.DeviceInfo) error {
 	fmt.Fprintln(tw)
 
 	return tw.Flush()
+}
+
+func init() {
+	if flags := deviceListCmd.Flags(); flags != nil {
+		flags.BoolVarP(&deviceListAddHeader, "add-header", "H", deviceListAddHeader, "add header row(s) for formats that support it")
+		flags.StringVarP(&deviceListFormat, "format", "f", deviceListFormat, "format of output {human, csv, json}")
+	}
+
+	deviceCmd.AddCommand(deviceListCmd)
 }

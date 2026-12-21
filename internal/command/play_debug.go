@@ -1,9 +1,10 @@
 package command
 
 import (
+	"github.com/spf13/cobra"
+
 	"github.com/gotracker/gotracker/internal/config"
 	"github.com/gotracker/gotracker/internal/play"
-	"github.com/spf13/cobra"
 )
 
 var playDebugSettings = config.NewConfig(play.DebugSettings{
@@ -11,16 +12,6 @@ var playDebugSettings = config.NewConfig(play.DebugSettings{
 	Tracing:                false,
 	TracingFile:            "",
 })
-
-func init() {
-	if err := playDebugSettings.Overlay(config.StandardOverlays...).Update(playDebugCmd); err != nil {
-		panic(err)
-	}
-
-	registerPlayFlags(playDebugCmd)
-
-	playCmd.AddCommand(playDebugCmd)
-}
 
 var playDebugCmd = &cobra.Command{
 	Use:   "debug [flags] <file(s)>",
@@ -31,4 +22,14 @@ var playDebugCmd = &cobra.Command{
 		parent := cmd.Parent()
 		return parent.RunE(cmd, args)
 	},
+}
+
+func init() {
+	if err := playDebugSettings.Overlay(config.StandardOverlays...).Update(playDebugCmd); err != nil {
+		panic(err)
+	}
+
+	registerPlayFlags(playDebugCmd)
+
+	playCmd.AddCommand(playDebugCmd)
 }

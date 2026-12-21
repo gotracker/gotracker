@@ -9,12 +9,12 @@ github.com/cpuguy83/go-md2man/v2 v2.0.7 h1:zbFlGlXEAKlwXpmvle3d8Oe3YnkKIK4xSRTd3
 github.com/cpuguy83/go-md2man/v2 v2.0.7/go.mod h1:oOW0eioCTA6cOiMLiUPZOpcVxMig6NIQQ7OS05n1F4g=
 github.com/fatih/color v1.9.0 h1:8xPHl4/q1VyqGIPif1F+1V3Y3lSmrq01EabUW3CoW5s=
 github.com/fatih/color v1.9.0/go.mod h1:eQcE1qtQxscV5RaZvpXrrb8Drkc3/DdQ+uUYCNjL+zU=
-github.com/gotracker/goaudiofile v1.0.16 h1:+QlrDbZluWs01NZdg3JOuM+Zm98o1NNFVbtts2Fkw2M=
-github.com/gotracker/goaudiofile v1.0.16/go.mod h1:mX/CjpkoClUFrGQ8MU6x2hm4ma/ClQTh83wwHhLC7RY=
-github.com/gotracker/opl2 v1.0.2 h1:G1KaUAbl+3Khwq++1L+Bs55Iep1AimhCmGFs5hJOBOU=
-github.com/gotracker/opl2 v1.0.2/go.mod h1:lW1WbZlh7svEMpurp9LLYWSyf1WPAb750cQ7xGIhCnY=
-github.com/gotracker/playback v1.6.1 h1:pjluqgvDW/vFTHxwxfowkNLA6l63ejn2XqQbHRDuRZo=
-github.com/gotracker/playback v1.6.1/go.mod h1:MD6zDkqNcqL0MB38l9M+w4Mg5YHJOV7z/ymMdMXEtOg=
+github.com/gotracker/goaudiofile v1.1.0 h1:F6/Uwi+dUuGoqNEGRvYUqwsz5ypi+iadd49US0BVfWA=
+github.com/gotracker/goaudiofile v1.1.0/go.mod h1:mX/CjpkoClUFrGQ8MU6x2hm4ma/ClQTh83wwHhLC7RY=
+github.com/gotracker/opl2 v1.1.0 h1:GvkpyOlq3jdjxUcgZOoaYNLnw4vxtrodHzCIfh7Q3NA=
+github.com/gotracker/opl2 v1.1.0/go.mod h1:lY9ILQkqJi1qzWf2blZ8WuGLr//7qyv69U9rJSOCvww=
+github.com/gotracker/playback v1.6.2 h1:L5cEKFd4yqiXYObxNFJJWXRiBWxggp6bejMg3EFZghk=
+github.com/gotracker/playback v1.6.2/go.mod h1:Gt0kUqpMXMPu6mLCLyVLybbjx27OsJr6cNzhMA1z9RI=
 github.com/hashicorp/go-envparse v0.1.0 h1:bE++6bhIsNCPLvgDZkYqo3nA+/PFI51pkrHdmPSDFPY=
 github.com/hashicorp/go-envparse v0.1.0/go.mod h1:OHheN1GoygLlAkTlXLXvAdnXdZxy8JUweQ1rAXx1xnc=
 github.com/heucuva/comparison v1.0.0 h1:xxXNKS9GKHetQavOz35FitlAXWvmvM3U6M5IRIw7kN8=
@@ -49,8 +49,6 @@ github.com/mewkiz/pkg v0.0.0-20261125230257-7bcffafe131e h1:GmpX3eNZMwtwkGla3/hk
 github.com/mewkiz/pkg v0.0.0-20261125230257-7bcffafe131e/go.mod h1:wohiqwTwXA5twjDES74xIJLGjAxo3/0pHSbTXLbSDW8=
 github.com/mewpkg/term v0.0.0-20241026122259-37a80af23985 h1:h8O1byDZ1uk6RUXMhj1QJU3VXFKXHDZxr4TXRPGeBa8=
 github.com/mewpkg/term v0.0.0-20241026122259-37a80af23985/go.mod h1:uiPmbdUbdt1NkGApKl7htQjZ8S7XaGUAVulJUJ9v6q4=
-github.com/pkg/errors v0.9.1 h1:FEBLx1zS214owpjy7qsBeixbURkuhQAwrK5UwLGTwt4=
-github.com/pkg/errors v0.9.1/go.mod h1:bwawxfHBFNV+L2hUp1rHADufV3IMtnDRdf1r5NINEl0=
 github.com/russross/blackfriday/v2 v2.1.0 h1:JIOH55/0cWyOuilr9/qlrm0BSXldqnqwMsf35Ld67mk=
 github.com/russross/blackfriday/v2 v2.1.0/go.mod h1:+Rmxgy9KzJVeS9/2gXHxylqXiyQDYRxCVz55jmeOWTM=
 github.com/spf13/cobra v1.10.2 h1:DMTTonx5m65Ic0GOoRY2c16WCbHxOOw6xxezuLaBpcU=

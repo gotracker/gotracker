@@ -60,6 +60,12 @@ func CreateOutputDevice(settings deviceCommon.Settings) (device.Device, []featur
 			feature.SongLoop{Count: 0},
 			playerFeature.PlayerSleepInterval{Enabled: false},
 		}
+	case deviceCommon.KindSoundCard:
+		if d.Name() == "winmm" {
+			featureDisable = []feature.Feature{
+				playerFeature.PlayerSleepInterval{Enabled: false},
+			}
+		}
 	}
 
 	return d, featureDisable, nil

@@ -2,10 +2,12 @@ module github.com/gotracker/gotracker
 
 go 1.26.0
 
+toolchain go1.27.5
+
 require (
 	github.com/Masterminds/semver v1.5.0
 	github.com/cheggaaa/pb v1.0.30
-	github.com/gotracker/playback v1.6.1
+	github.com/gotracker/playback v1.6.2
 	github.com/hashicorp/go-envparse v0.1.0
 	github.com/heucuva/go-directsound v1.0.1
 	github.com/heucuva/go-win32 v1.0.1
@@ -22,8 +24,8 @@ require (
 require (
 	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
 	github.com/cpuguy83/go-md2man/v2 v2.0.7 // indirect
-	github.com/gotracker/goaudiofile v1.0.16 // indirect
-	github.com/gotracker/opl2 v1.0.2 // indirect
+	github.com/gotracker/goaudiofile v1.1.0 // indirect
+	github.com/gotracker/opl2 v1.1.0 // indirect
 	github.com/heucuva/comparison v1.0.0 // indirect
 	github.com/icza/bitio v1.1.0 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect

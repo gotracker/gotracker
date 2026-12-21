@@ -22,8 +22,8 @@ require (
 require (
 	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
 	github.com/cpuguy83/go-md2man/v2 v2.0.7 // indirect
-	github.com/gotracker/goaudiofile v1.0.16 // indirect
-	github.com/gotracker/opl2 v1.0.2 // indirect
+	github.com/gotracker/goaudiofile v1.1.0 // indirect
+	github.com/gotracker/opl2 v1.1.0 // indirect
 	github.com/heucuva/comparison v1.0.0 // indirect
 	github.com/icza/bitio v1.1.0 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect

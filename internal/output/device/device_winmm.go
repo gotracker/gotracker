@@ -16,9 +16,10 @@ import (
 )
 
 const (
-	winmmName       = "winmm"
-	winmmHeaders    = 3
-	winmmBufferTime = 40 * time.Millisecond
+	winmmName           = "winmm"
+	winmmHeaders        = 3
+	winmmBufferTime     = 40 * time.Millisecond
+	winmmMaxPendingRows = 256
 )
 
 type winmmOutput interface {
@@ -47,14 +48,30 @@ type winmmBlock struct {
 }
 
 type winmmRowQueue struct {
-	mu      sync.Mutex
-	pending []deviceCommon.Row
-	wake    chan struct{}
+	mu         sync.Mutex
+	pending    [winmmMaxPendingRows]deviceCommon.Row
+	head       int
+	count      int
+	coalescing bool
+	wake       chan struct{}
 }
 
 func (queue *winmmRowQueue) enqueue(row deviceCommon.Row) {
 	queue.mu.Lock()
-	queue.pending = append(queue.pending, row)
+	if queue.coalescing || queue.count == len(queue.pending) {
+		row = queue.displayRow(row)
+		if !queue.coalescing {
+			clear(queue.pending[:])
+			queue.coalescing = true
+		}
+
+		queue.pending[queue.head] = row
+		queue.count = 1
+	} else {
+		queue.pending[(queue.head+queue.count)%len(queue.pending)] = row
+		queue.count++
+	}
+
 	queue.mu.Unlock()
 
 	select {
@@ -63,13 +80,42 @@ func (queue *winmmRowQueue) enqueue(row deviceCommon.Row) {
 	}
 }
 
-func (queue *winmmRowQueue) take(reuse []deviceCommon.Row) []deviceCommon.Row {
-	clear(reuse)
+func (queue *winmmRowQueue) displayRow(row deviceCommon.Row) deviceCommon.Row {
+	if row.Tick == 0 || row.RowText != nil {
+		return row
+	}
+
+	for offset := queue.count - 1; offset >= 0; offset-- {
+		previous := queue.pending[(queue.head+offset)%len(queue.pending)]
+		if previous.Song != row.Song || previous.Order != row.Order || previous.Row != row.Row {
+			break
+		}
+
+		if previous.RowText != nil {
+			return previous
+		}
+
+		if previous.Tick == 0 {
+			break
+		}
+	}
+
+	return row
+}
+
+func (queue *winmmRowQueue) take() (deviceCommon.Row, bool) {
 	queue.mu.Lock()
-	batch := queue.pending
-	queue.pending = reuse[:0]
-	queue.mu.Unlock()
-	return batch
+	defer queue.mu.Unlock()
+	if queue.count == 0 {
+		return deviceCommon.Row{}, false
+	}
+
+	row := queue.pending[queue.head]
+	queue.pending[queue.head] = deviceCommon.Row{}
+	queue.head = (queue.head + 1) % len(queue.pending)
+	queue.count--
+	queue.coalescing = false
+	return row, true
 }
 
 func (winmmDevice) GetKind() deviceCommon.Kind {
@@ -135,16 +181,19 @@ func (d *winmmDevice) PlayWithCtx(ctx context.Context, in <-chan *deviceCommon.B
 
 	go d.submitBlocks(ctx, in, free, ready)
 
-	var notifications winmmRowQueue
+	var notifications *winmmRowQueue
 	if d.onRowOutput != nil {
-		notifications.wake = make(chan struct{}, 1)
+		notifications = &winmmRowQueue{wake: make(chan struct{}, 1)}
 		finished := make(chan struct{})
 		go func() {
 			defer close(finished)
-			var batch []deviceCommon.Row
 			for range notifications.wake {
-				batch = notifications.take(batch)
-				for _, row := range batch {
+				for {
+					row, ok := notifications.take()
+					if !ok {
+						break
+					}
+
 					d.onRowOutput(deviceCommon.KindSoundCard, row)
 				}
 			}

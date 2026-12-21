@@ -163,6 +163,105 @@ func TestWinMMRowOffsets(t *testing.T) {
 	})
 }
 
+func TestWinMMRowQueueRecovery(t *testing.T) {
+	queue := winmmRowQueue{wake: make(chan struct{}, 1)}
+	enqueue := func(index int) {
+		queue.enqueue(deviceCommon.Row{RowRender: render.RowRender{Row: index}})
+	}
+
+	check := func(want int) {
+		t.Helper()
+		if row, ok := queue.take(); !ok || row.Row != want {
+			t.Fatalf("got row %d (available=%t), want %d",
+				row.Row,
+				ok,
+				want)
+		}
+	}
+
+	for index := range winmmMaxPendingRows + 2 {
+		enqueue(index)
+	}
+
+	check(winmmMaxPendingRows + 1)
+	for index := range winmmMaxPendingRows {
+		enqueue(index)
+	}
+
+	for index := range winmmMaxPendingRows {
+		check(index)
+	}
+
+	if _, ok := queue.take(); ok {
+		t.Fatal("unexpected row after draining the queue")
+	}
+}
+
+func TestWinMMOverflowKeepsRowText(t *testing.T) {
+	queue := winmmRowQueue{wake: make(chan struct{}, 1)}
+	for range winmmMaxPendingRows - 2 {
+		queue.enqueue(deviceCommon.Row{})
+	}
+
+	text := bytes.NewBufferString("current row")
+	queue.enqueue(deviceCommon.Row{RowRender: render.RowRender{Order: 13, Row: 32, RowText: text}})
+	for tick := 1; tick < 6; tick++ {
+		queue.enqueue(deviceCommon.Row{RowRender: render.RowRender{Order: 13, Row: 32, Tick: tick}})
+	}
+
+	if row, ok := queue.take(); !ok || row.RowText != text || row.Tick != 0 || row.Row != 32 || row.Order != 13 {
+		t.Fatalf("lost current display row during overflow: %+v",
+			row)
+	}
+}
+
+func TestWinMMRowOverflow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const ticks = 1024
+		out := newTestWaveOut()
+		dev := winmmDevice{waveout: out, mix: mixing.Mixer{Channels: 2}, sampFmt: sampling.Format16BitLESigned, sampleRate: 48000}
+		resume := make(chan struct{})
+		var rows []int
+		dev.onRowOutput = func(_ deviceCommon.Kind, row deviceCommon.Row) {
+			rows = append(rows, row.Row)
+			<-resume
+		}
+
+		free := deviceCommon.NewBuffers(ticks + 1)
+		in := make(chan *deviceCommon.Buffer, ticks+1)
+		done := make(chan error, 1)
+		go func() { done <- dev.Play(in) }()
+		send := func(row, frames int) {
+			buf := <-free
+			buf.Stereo(render.RowRender{Row: row}, &mixing.StereoMixer{Frames: make([]mixing.StereoFrame, frames)})
+			in <- buf
+		}
+
+		send(0, 1920)
+		synctest.Wait()
+		for tick := range ticks {
+			send(tick+1, 48)
+		}
+
+		close(in)
+		synctest.Wait()
+		if len(out.played) != (1920+ticks*48)*4 || len(out.available) != winmmHeaders || len(free) != ticks+1 {
+			t.Errorf("blocked display: played %d bytes, returned %d headers and %d buffers",
+				len(out.played),
+				len(out.available),
+				len(free))
+		}
+
+		close(resume)
+		waitWinMM(t, done, nil)
+		if len(rows) != 2 || rows[0] != 0 || rows[1] != ticks {
+			t.Fatalf("got %d callbacks, want the in-flight row and latest row %d",
+				len(rows),
+				ticks)
+		}
+	})
+}
+
 func TestWinMMFastTicks(t *testing.T) {
 	const ticks = 151
 	out := newTestWaveOut()

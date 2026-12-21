@@ -14,13 +14,35 @@ import (
 	winmm "github.com/heucuva/go-winmm"
 )
 
-const winmmName = "winmm"
+const (
+	winmmName       = "winmm"
+	winmmHeaders    = 3
+	winmmBufferTime = 40 * time.Millisecond
+)
+
+type winmmOutput interface {
+	Write([]byte) *winmm.WaveOutData
+	IsHeaderFinished(*winmm.WaveOutData) bool
+	Close()
+}
 
 type winmmDevice struct {
 	device
-	mix     mixing.Mixer
-	sampFmt sampling.Format
-	waveout *winmm.WaveOut
+	mix        mixing.Mixer
+	sampleRate int
+	sampFmt    sampling.Format
+	waveout    winmmOutput
+}
+
+type winmmRow struct {
+	row    deviceCommon.Row
+	offset time.Duration
+}
+
+type winmmBlock struct {
+	pcm    []byte
+	rows   []winmmRow
+	header *winmm.WaveOutData
 }
 
 func (winmmDevice) GetKind() deviceCommon.Kind {
@@ -40,6 +62,7 @@ func newWinMMDevice(settings deviceCommon.Settings) (Device, error) {
 		mix: mixing.Mixer{
 			Channels: settings.Channels,
 		},
+		sampleRate: settings.SamplesPerSecond,
 	}
 
 	switch settings.BitsPerSample {
@@ -49,14 +72,16 @@ func newWinMMDevice(settings deviceCommon.Settings) (Device, error) {
 		d.sampFmt = sampling.Format16BitLESigned
 	}
 
-	var err error
-	d.waveout, err = winmm.New(settings.Channels, settings.SamplesPerSecond, settings.BitsPerSample)
+	waveout, err := winmm.New(settings.Channels, settings.SamplesPerSecond, settings.BitsPerSample)
 	if err != nil {
 		return nil, err
 	}
-	if d.waveout == nil {
+
+	if waveout == nil {
 		return nil, errors.New("could not create winmm device")
 	}
+
+	d.waveout = waveout
 	return &d, nil
 }
 
@@ -67,52 +92,105 @@ func (d *winmmDevice) Play(in <-chan *deviceCommon.Buffer) error {
 
 // PlayWithCtx starts the wave output device playing
 func (d *winmmDevice) PlayWithCtx(ctx context.Context, in <-chan *deviceCommon.Buffer) error {
-	type RowWave struct {
-		Wave *winmm.WaveOutData
-		Row  *deviceCommon.Buffer
-	}
-
-	panmixer := mixing.GetPanMixer(d.mix.Channels)
-	if panmixer == nil {
+	if mixing.GetPanMixer(d.mix.Channels) == nil {
 		return errors.New("invalid pan mixer - check channel count")
 	}
 
-	out := make(chan RowWave, 3)
+	if d.sampleRate <= 0 {
+		return errors.New("invalid WinMM sample rate")
+	}
 
-	go func() {
-		defer close(out)
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case row, ok := <-in:
-				if !ok {
-					return
-				}
+	free := make(chan *winmmBlock, winmmHeaders)
+	ready := make(chan *winmmBlock, winmmHeaders)
+	for range winmmHeaders {
+		free <- &winmmBlock{}
+	}
 
-				rowWave := RowWave{Row: row}
-				if row.SamplesLen > 0 {
-					rowWave.Wave = d.waveout.Write(row.PCM(d.mix.Channels, d.sampFmt))
-				}
+	go d.submitBlocks(ctx, in, free, ready)
 
-				out <- rowWave
+	var notifications chan deviceCommon.Row
+	if d.onRowOutput != nil {
+		notifications = make(chan deviceCommon.Row, 128)
+		finished := make(chan struct{})
+		go func() {
+			defer close(finished)
+			for row := range notifications {
+				d.onRowOutput(deviceCommon.KindSoundCard, row)
 			}
-		}
-	}()
+		}()
+		defer func() {
+			close(notifications)
+			<-finished
+		}()
+	}
 
-	for rowWave := range out {
-		if d.onRowOutput != nil {
-			d.onRowOutput(deviceCommon.KindSoundCard, rowWave.Row.Row)
+	for block := range ready {
+		start := time.Now()
+		rows := block.rows
+		for block.header != nil && !d.waveout.IsHeaderFinished(block.header) {
+			for len(rows) > 0 && time.Since(start) >= rows[0].offset {
+				notifications <- rows[0].row
+				rows = rows[1:]
+			}
+
+			time.Sleep(time.Millisecond)
 		}
 
-		for rowWave.Wave != nil && !d.waveout.IsHeaderFinished(rowWave.Wave) {
-			time.Sleep(time.Microsecond)
+		for _, pending := range rows {
+			notifications <- pending.row
 		}
 
-		rowWave.Row.Release()
+		clear(block.rows)
+		block.rows = block.rows[:0]
+		block.pcm = block.pcm[:0]
+		block.header = nil
+		free <- block
 	}
 
 	return ctx.Err()
+}
+
+func (d *winmmDevice) submitBlocks(ctx context.Context, in <-chan *deviceCommon.Buffer, free <-chan *winmmBlock, ready chan<- *winmmBlock) {
+	defer close(ready)
+	minFrames := int((time.Duration(d.sampleRate)*winmmBufferTime + time.Second - 1) / time.Second)
+	for {
+		block := <-free
+		frames := 0
+	fill:
+		for frames < minFrames {
+			select {
+			case <-ctx.Done():
+				return
+			case buf, ok := <-in:
+				if !ok {
+					if frames == 0 {
+						return
+					}
+					break fill
+				}
+
+				if d.onRowOutput != nil {
+					offset := time.Duration(frames) * time.Second / time.Duration(d.sampleRate)
+					block.rows = append(block.rows, winmmRow{row: buf.Row, offset: offset})
+				}
+
+				if buf.SamplesLen == 0 {
+					buf.Release()
+					break fill
+				}
+
+				block.pcm = append(block.pcm, buf.PCM(d.mix.Channels, d.sampFmt)...)
+				frames += buf.SamplesLen
+				buf.Release()
+			}
+		}
+
+		if len(block.pcm) != 0 {
+			block.header = d.waveout.Write(block.pcm)
+		}
+
+		ready <- block
+	}
 }
 
 // Close closes the wave output device

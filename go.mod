@@ -2,10 +2,12 @@ module github.com/gotracker/gotracker
 
 go 1.26.0
 
+toolchain go1.27.5
+
 require (
 	github.com/Masterminds/semver v1.5.0
 	github.com/cheggaaa/pb v1.0.30
-	github.com/gotracker/playback v1.6.1
+	github.com/gotracker/playback v1.6.2
 	github.com/hashicorp/go-envparse v0.1.0
 	github.com/heucuva/go-directsound v1.0.1
 	github.com/heucuva/go-win32 v1.0.1

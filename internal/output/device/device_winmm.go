@@ -6,6 +6,7 @@ package device
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	deviceCommon "github.com/gotracker/gotracker/internal/output/device/common"
@@ -43,6 +44,32 @@ type winmmBlock struct {
 	pcm    []byte
 	rows   []winmmRow
 	header *winmm.WaveOutData
+}
+
+type winmmRowQueue struct {
+	mu      sync.Mutex
+	pending []deviceCommon.Row
+	wake    chan struct{}
+}
+
+func (queue *winmmRowQueue) enqueue(row deviceCommon.Row) {
+	queue.mu.Lock()
+	queue.pending = append(queue.pending, row)
+	queue.mu.Unlock()
+
+	select {
+	case queue.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (queue *winmmRowQueue) take(reuse []deviceCommon.Row) []deviceCommon.Row {
+	clear(reuse)
+	queue.mu.Lock()
+	batch := queue.pending
+	queue.pending = reuse[:0]
+	queue.mu.Unlock()
+	return batch
 }
 
 func (winmmDevice) GetKind() deviceCommon.Kind {
@@ -108,18 +135,22 @@ func (d *winmmDevice) PlayWithCtx(ctx context.Context, in <-chan *deviceCommon.B
 
 	go d.submitBlocks(ctx, in, free, ready)
 
-	var notifications chan deviceCommon.Row
+	var notifications winmmRowQueue
 	if d.onRowOutput != nil {
-		notifications = make(chan deviceCommon.Row, 128)
+		notifications.wake = make(chan struct{}, 1)
 		finished := make(chan struct{})
 		go func() {
 			defer close(finished)
-			for row := range notifications {
-				d.onRowOutput(deviceCommon.KindSoundCard, row)
+			var batch []deviceCommon.Row
+			for range notifications.wake {
+				batch = notifications.take(batch)
+				for _, row := range batch {
+					d.onRowOutput(deviceCommon.KindSoundCard, row)
+				}
 			}
 		}()
 		defer func() {
-			close(notifications)
+			close(notifications.wake)
 			<-finished
 		}()
 	}
@@ -129,7 +160,7 @@ func (d *winmmDevice) PlayWithCtx(ctx context.Context, in <-chan *deviceCommon.B
 		rows := block.rows
 		for block.header != nil && !d.waveout.IsHeaderFinished(block.header) {
 			for len(rows) > 0 && time.Since(start) >= rows[0].offset {
-				notifications <- rows[0].row
+				notifications.enqueue(rows[0].row)
 				rows = rows[1:]
 			}
 
@@ -137,7 +168,7 @@ func (d *winmmDevice) PlayWithCtx(ctx context.Context, in <-chan *deviceCommon.B
 		}
 
 		for _, pending := range rows {
-			notifications <- pending.row
+			notifications.enqueue(pending.row)
 		}
 
 		clear(block.rows)

@@ -5,6 +5,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	deviceCommon "github.com/gotracker/gotracker/internal/output/device/common"
@@ -20,6 +21,7 @@ type testWaveOut struct {
 	writes    chan int
 	playing   map[*winmm.WaveOutData][]byte
 	played    []byte
+	finishAt  []time.Time
 }
 
 func (out *testWaveOut) Write(pcm []byte) *winmm.WaveOutData {
@@ -32,6 +34,14 @@ func (out *testWaveOut) Write(pcm []byte) *winmm.WaveOutData {
 }
 
 func (out *testWaveOut) IsHeaderFinished(header *winmm.WaveOutData) bool {
+	if len(out.finishAt) != 0 {
+		if time.Now().Before(out.finishAt[0]) {
+			return false
+		}
+
+		out.finishAt = out.finishAt[1:]
+	}
+
 	out.mu.Lock()
 	out.played = append(out.played, out.playing[header]...)
 	delete(out.playing, header)
@@ -56,6 +66,21 @@ func newTestWaveOut() *testWaveOut {
 	return out
 }
 
+func waitWinMM(t *testing.T, done <-chan error, want error) {
+	t.Helper()
+	select {
+	case err := <-done:
+		if err != want {
+			t.Fatalf("WinMM completion: got %v, want %v",
+				err,
+				want)
+		}
+
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for WinMM playback to finish")
+	}
+}
+
 func TestWinMMCancelPartialBlock(t *testing.T) {
 	out := newTestWaveOut()
 	dev := winmmDevice{waveout: out, mix: mixing.Mixer{Channels: 2}, sampFmt: sampling.Format16BitLESigned, sampleRate: 48000}
@@ -72,16 +97,74 @@ func TestWinMMCancelPartialBlock(t *testing.T) {
 	}
 
 	cancel()
-	if err := <-done; err != context.Canceled || len(free) != 1 || len(out.writes) != 0 {
-		t.Fatalf("cancel: %v, returned buffers: %d, submitted blocks: %d",
-			err,
+	waitWinMM(t, done, context.Canceled)
+	if len(free) != 1 || len(out.writes) != 0 {
+		t.Fatalf("cancel: returned buffers: %d, submitted blocks: %d",
 			len(free),
 			len(out.writes))
 	}
 }
 
+func TestWinMMRowOffsets(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		out := newTestWaveOut()
+		start := time.Now()
+		for _, millis := range []time.Duration{47, 90, 130} {
+			out.finishAt = append(out.finishAt, start.Add(millis*time.Millisecond))
+		}
+
+		durations := []int{7, 13, 20, 11, 29, 31, 9}
+		free := deviceCommon.NewBuffers(len(durations))
+		in := make(chan *deviceCommon.Buffer, len(durations))
+		for row, millis := range durations {
+			buf := <-free
+			buf.Stereo(render.RowRender{Row: row}, &mixing.StereoMixer{Frames: make([]mixing.StereoFrame, millis*48)})
+			in <- buf
+		}
+
+		close(in)
+
+		dev := winmmDevice{waveout: out, mix: mixing.Mixer{Channels: 2}, sampFmt: sampling.Format16BitLESigned, sampleRate: 48000}
+		var offsets []time.Duration
+		dev.onRowOutput = func(_ deviceCommon.Kind, row deviceCommon.Row) {
+			if row.Row != len(offsets) {
+				t.Errorf("callback %d: row %d",
+					len(offsets),
+					row.Row)
+			}
+
+			offsets = append(offsets, time.Since(start))
+		}
+
+		done := make(chan error, 1)
+		go func() { done <- dev.Play(in) }()
+		synctest.Wait()
+		if len(out.writes) != 3 || len(out.available) != 0 {
+			t.Errorf("expected three queued headers, got %d writes and %d available",
+				len(out.writes),
+				len(out.available))
+		}
+
+		waitWinMM(t, done, nil)
+		if len(offsets) != len(durations) {
+			t.Fatalf("got %d callbacks, want %d",
+				len(offsets),
+				len(durations))
+		}
+
+		for row, millis := range []time.Duration{0, 7, 20, 47, 58, 90, 121} {
+			if want := millis * time.Millisecond; offsets[row] != want {
+				t.Errorf("row %d at %v, want %v",
+					row,
+					offsets[row],
+					want)
+			}
+		}
+	})
+}
+
 func TestWinMMFastTicks(t *testing.T) {
-	const ticks = 23
+	const ticks = 151
 	out := newTestWaveOut()
 	free := deviceCommon.NewBuffers(ticks)
 	in := make(chan *deviceCommon.Buffer, ticks)
@@ -107,7 +190,9 @@ func TestWinMMFastTicks(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() { done <- dev.Play(in) }()
-	for count, frames := range []int{1764, 1764, 1764, 1764, 1764, 1323} {
+readWrites:
+	for count := range (ticks + 3) / 4 {
+		frames := min(4, ticks-4*count) * 441
 		select {
 		case size := <-out.writes:
 			if size != frames*4 {
@@ -120,13 +205,12 @@ func TestWinMMFastTicks(t *testing.T) {
 		case <-time.After(time.Second):
 			t.Errorf("blocked display stalled WinMM after %d writes",
 				count)
+			break readWrites
 		}
 	}
 
 	close(resume)
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
+	waitWinMM(t, done, nil)
 
 	if !bytes.Equal(out.played, want) || len(free) != ticks || len(out.available) != 3 {
 		t.Fatalf("played %d/%d bytes, returned %d buffers and %d headers",

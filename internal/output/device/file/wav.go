@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"os"
 
 	deviceCommon "github.com/gotracker/gotracker/internal/output/device/common"
@@ -34,9 +35,12 @@ func newFileWavDevice(settings deviceCommon.Settings) (File, error) {
 	}
 	switch settings.BitsPerSample {
 	case 8:
-		fd.sampFmt = sampling.Format8BitSigned
+		fd.sampFmt = sampling.Format8BitUnsigned
 	case 16:
 		fd.sampFmt = sampling.Format16BitLESigned
+	default:
+		return nil, fmt.Errorf("unsupported WAV bit depth %d: expected 8 or 16",
+			settings.BitsPerSample)
 	}
 
 	f, err := os.OpenFile(settings.Filepath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0644)
@@ -145,10 +149,19 @@ func (d *fileWav) PlayWithCtx(ctx context.Context, in <-chan *deviceCommon.Buffe
 
 // Close closes the wave output device
 func (d *fileWav) Close() error {
-	err := d.w.Flush()
+	padding := d.sz & 1
+	var err error
+	if padding != 0 {
+		err = d.w.WriteByte(0)
+	}
+
+	if err == nil {
+		err = d.w.Flush()
+	}
+
 	if err == nil {
 		var size [4]byte
-		binary.LittleEndian.PutUint32(size[:], 36+d.sz)
+		binary.LittleEndian.PutUint32(size[:], 36+d.sz+padding)
 		_, err = d.f.WriteAt(size[:], wavFileChunkSizePos)
 		if err == nil {
 			binary.LittleEndian.PutUint32(size[:], d.sz)

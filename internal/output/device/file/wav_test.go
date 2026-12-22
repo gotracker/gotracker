@@ -9,8 +9,62 @@ import (
 
 	deviceCommon "github.com/gotracker/gotracker/internal/output/device/common"
 	"github.com/gotracker/playback/mixing"
+	"github.com/gotracker/playback/output"
 	"github.com/gotracker/playback/player/render"
 )
+
+func TestWAVUnsignedMono(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mono.wav")
+	device, err := newFileWavDevice(deviceCommon.Settings{Filepath: path, Channels: 1, SamplesPerSecond: 8000, BitsPerSample: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	buffer := <-deviceCommon.NewBuffers(1)
+	buffer.Premix(&output.PremixData{SamplesLen: 3, MixerVolume: 1, Userdata: &render.RowRender{}})
+	queue := make(chan *deviceCommon.Buffer, 1)
+	queue <- buffer
+	close(queue)
+	if err := device.Play(queue, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := device.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(data) != 48 || binary.LittleEndian.Uint32(data[4:]) != 40 || binary.LittleEndian.Uint32(data[40:]) != 3 || !bytes.Equal(data[44:], []byte{128, 128, 128, 0}) {
+		t.Fatalf("expected three unsigned silent samples and one pad byte: %x",
+			data)
+	}
+}
+
+func TestWAVRejectsUnsupportedDepthBeforeOpening(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "existing.wav")
+	if err := os.WriteFile(path, []byte("existing"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, bits := range []int{0, 12, 24, 32} {
+		device, err := newFileWavDevice(deviceCommon.Settings{Filepath: path, Channels: 2, SamplesPerSecond: 44100, BitsPerSample: bits})
+		if err == nil {
+			_ = device.Close()
+			t.Fatalf("accepted %d-bit WAV",
+				bits)
+		}
+	}
+
+	if data, err := os.ReadFile(path); err != nil || string(data) != "existing" {
+		t.Fatalf("destination changed: %q, %v",
+			data,
+			err)
+	}
+}
 
 func TestWAVQueuedFrames(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "queued.wav")

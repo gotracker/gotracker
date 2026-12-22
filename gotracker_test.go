@@ -3,16 +3,13 @@ package main_test
 import (
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/gotracker/playback/format"
-	"github.com/gotracker/playback/output"
 	"github.com/gotracker/playback/player/feature"
 	"github.com/gotracker/playback/player/machine"
 	"github.com/gotracker/playback/player/machine/settings"
 	"github.com/gotracker/playback/player/sampler"
 	"github.com/gotracker/playback/song"
-	"github.com/heucuva/optional"
 )
 
 func BenchmarkPlayerS3M(b *testing.B) {
@@ -61,69 +58,40 @@ func BenchmarkPlayerS3M(b *testing.B) {
 }
 
 func BenchmarkIT(b *testing.B) {
-	var sd song.Data
-	var sfmt format.Format
-	var err error
+	const fixture = "test/fq-hypno.it"
+
 	b.Run("load_it", func(b *testing.B) {
 		b.ReportAllocs()
-		b.ResetTimer()
-		for i := 0; i < b.N; i++ {
-			sd, sfmt, err = format.Load(".vscode/test/beyond_the_network.it")
-			if err != nil {
-				b.Error(err)
+		for b.Loop() {
+			if _, _, err := format.Load(fixture); err != nil {
+				b.Fatal(err)
 			}
 		}
 	})
 
-	const (
-		sampleRate       = 44100
-		outputChannels   = 2
-		stereoSeparation = 0.5
+	b.Run("generate_it", func(b *testing.B) {
+		sd, sfmt, err := format.Load(fixture)
+		if err != nil {
+			b.Fatal(err)
+		}
 
-		stepDuration = time.Duration(sampleRate * outputChannels * 2)
-	)
+		var us settings.UserSettings
+		us.Reset()
+		if err := sfmt.ConvertFeaturesToSettings(&us, []feature.Feature{feature.SongLoop{Count: -1}}); err != nil {
+			b.Fatal(err)
+		}
 
-	var us settings.UserSettings
-	us.Reset()
+		pb, err := machine.NewMachine(sd, us)
+		if err != nil {
+			b.Fatal(err)
+		}
 
-	if err := sfmt.ConvertFeaturesToSettings(&us, []feature.Feature{
-		feature.SongLoop{Count: 0},
-		feature.StartOrderAndRow{Order: optional.NewValue[int](38)},
-	}); err != nil {
-		b.Error(err)
-	}
-
-	pb, err := machine.NewMachine(sd, us)
-	if err != nil {
-		b.Error(err)
-	}
-
-	var step time.Duration
-	out := sampler.NewSampler(sampleRate, outputChannels, stereoSeparation, func(premix *output.PremixData) {
-		if premix != nil {
-			step += time.Duration(premix.SamplesLen) / stepDuration
-			b.SetBytes(int64(premix.SamplesLen))
+		out := sampler.NewSampler(44100, 2, 0.5, nil)
+		b.ReportAllocs()
+		for b.Loop() {
+			if err := pb.Tick(out); err != nil {
+				b.Fatal(err)
+			}
 		}
 	})
-
-	for err == nil {
-		b.Run("generate_it", func(b *testing.B) {
-			b.ReportAllocs()
-			b.ResetTimer()
-			for i := 0; i < b.N; i++ {
-				if err := pb.Advance(); err != nil {
-					if !errors.Is(err, song.ErrStopSong) {
-						b.Error(err)
-					}
-					return
-				}
-				if err := pb.Render(out); err != nil {
-					if !errors.Is(err, song.ErrStopSong) {
-						b.Error(err)
-					}
-					return
-				}
-			}
-		})
-	}
 }

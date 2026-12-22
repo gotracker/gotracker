@@ -295,18 +295,34 @@ server in separate runs; expect a reported failure, then restore and replay.
 
 ## Parallel rendering
 
+The default, `--render-workers=0`, allows up to four workers, including the
+playback goroutine. For sound devices and `--record-live`, the renderer checks
+queued audio and recent render time against the tick deadline. It can render
+inline while comfortably buffered and wake helpers when the queue runs low
+or mixing approaches the deadline. Offline file exports favor throughput
+and ignore queue pressure.
+
+Playback estimates work from the block length, sample channels, interpolation
+and private filters. Small batches stay inline even under pressure. Scheduling
+does not change output format, interpolation or the voice budget.
+
 `gotracker play --render-workers=4 song.it` renders eligible voices on the
 playback goroutine and up to three background goroutines. Use
 `--render-workers=1` for inline block rendering with no pool. The flag also
 works with `play debug` and overrides the `RENDER_WORKERS` environment setting.
 
-With `P = runtime.GOMAXPROCS(0)`, the default is `min(4, P)`. Values are
-clamped to `1` through `max(default, P - 2)`. For example, with `P = 12`,
-the default is 4 and the maximum is 10, including the caller.
+With `P = runtime.GOMAXPROCS(0)`, the automatic ceiling is `min(4, P)`.
+Explicit nonzero counts are clamped to `1` through `max(min(4, P), P - 2)`.
+For example, with `P = 12`, the maximum is 10, including the caller.
 
-The pool is shared across songs in a playlist. Tracing and
+The pool is shared across songs, but each song starts with fresh timing
+history. Tracing and
 `--disable-block-voices` keep rendering inline. Shared hardware and channel
 effects also stay on the playback goroutine.
+
+The adaptive policy requires a Playback build with `SetPlaybackQueue`, such
+as the current workspace build. Standalone builds using Playback v1.7.0
+honor the worker count but use that version's original scheduling policy.
 
 ## Bugs
 

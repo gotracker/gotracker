@@ -8,7 +8,7 @@ type Settings struct {
 	StrictRoutes        bool   `pflag:"strict-routes" env:"strict_routes" usage:"fail on unavailable routes"`
 	RecordLive          bool   `pflag:"record-live" env:"-" usage:"enable live routes during real-time file recording"`
 	NumPremixBuffers    int    `pflag:"num-buffers" env:"num_buffers" usage:"maximum number of outstanding output buffers"`
-	RenderWorkers       int    `pflag:"render-workers" env:"render_workers" usage:"total render workers including the caller (1 = inline only)"`
+	RenderWorkers       int    `pflag:"render-workers" env:"render_workers" usage:"maximum render workers including the caller (0 = automatic, up to 4; 1 = inline)"`
 	DisableBlockVoices  bool   `pflag:"disable-block-voices" env:"disable_block_voices" usage:"render voices one sample at a time instead of in blocks"`
 	CubicInterpolation  bool   `pflag:"cubic-interpolation" env:"cubic_interpolation" usage:"use four-point cubic instead of linear PCM interpolation"`
 	ITLongChannelOutput bool   `pflag:"it-long" env:"it_long" usage:"enable Impulse Tracker long channel display"`
@@ -22,6 +22,10 @@ func DefaultRenderWorkers() int {
 func (s Settings) renderWorkers() int {
 	if s.DisableBlockVoices {
 		return 1
+	}
+
+	if s.RenderWorkers == 0 {
+		return DefaultRenderWorkers()
 	}
 
 	maximum := max(DefaultRenderWorkers(), runtime.GOMAXPROCS(0)-2)

@@ -33,8 +33,14 @@ func TestRenderWorkers(t *testing.T) {
 	previous := runtime.GOMAXPROCS(0)
 	defer runtime.GOMAXPROCS(previous)
 	for _, test := range []struct{ procs, defaultCount, maximum int }{
-		{1, 1, 1}, {2, 2, 2}, {3, 3, 3}, {4, 4, 4},
-		{5, 4, 4}, {6, 4, 4}, {7, 4, 5}, {12, 4, 10},
+		{1, 1, 1},
+		{2, 2, 2},
+		{3, 3, 3},
+		{4, 4, 4},
+		{5, 4, 4},
+		{6, 4, 4},
+		{7, 4, 5},
+		{12, 4, 10},
 	} {
 		runtime.GOMAXPROCS(test.procs)
 		if got := DefaultRenderWorkers(); got != test.defaultCount {
@@ -46,7 +52,12 @@ func TestRenderWorkers(t *testing.T) {
 
 		for _, requested := range []int{-2, 0, 1, 2, test.defaultCount, test.maximum, 1000} {
 			cfg := Settings{RenderWorkers: requested}
-			if got, want := cfg.renderWorkers(), min(max(1, requested), test.maximum); got != want {
+			want := min(max(1, requested), test.maximum)
+			if requested == 0 {
+				want = test.defaultCount
+			}
+
+			if got := cfg.renderWorkers(); got != want {
 				t.Fatalf("GOMAXPROCS=%d requested=%d: got %d, want %d",
 					test.procs,
 					requested,
@@ -152,6 +163,51 @@ func TestLiveFileCapture(t *testing.T) {
 	}
 }
 
+func TestWorkerQueue(t *testing.T) {
+	if _, ok := any((*mixing.VoiceWorkers)(nil)).(queueAwareWorkers); !ok {
+		t.Skip("Playback version does not support live worker feedback")
+	}
+
+	previous := runtime.GOMAXPROCS(4)
+	defer runtime.GOMAXPROCS(previous)
+	for _, offline := range []bool{false, true} {
+		queue := newRenderer(t.Context(), 2)
+		queue.offline = offline
+		reads := 0
+		queue.configure = func(us *machineSettings.UserSettings, _ song.Data) error {
+			queued := us.Transport.QueuedFrames
+			us.Transport.QueuedFrames = func() int64 {
+				reads++
+				return queued()
+			}
+			return nil
+		}
+
+		list := playlist.New()
+		list.Add(playlist.Song{Filepath: "../../test/ode_to_protracker.mod"})
+		cfg := &deviceCommon.Settings{Channels: 2, SamplesPerSecond: 48000}
+		err := queue.renderSongs(list, nil, &Settings{}, cfg, func(engine machine.MachineTicker, _ *deviceCommon.Settings, out *sampler.Sampler, _ time.Duration, _ tracing.Tracer) error {
+			before := reads
+			if err := engine.Tick(out); err != nil {
+				return err
+			}
+
+			(<-queue.outBufs).Release()
+			if out.Workers == nil || (reads > before) == offline {
+				t.Fatalf("offline=%t: pool=%t, queue reads=%d",
+					offline,
+					out.Workers != nil,
+					reads-before)
+			}
+
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestQueuedPCM(t *testing.T) {
 	const ticksPerSong = 24
 	previous := runtime.GOMAXPROCS(4)
@@ -162,6 +218,7 @@ func TestQueuedPCM(t *testing.T) {
 		var metadata []render.RowRender
 		for _, settings := range []Settings{
 			{DisableBlockVoices: true, RenderWorkers: 4},
+			{},
 			{RenderWorkers: 1},
 			{RenderWorkers: DefaultRenderWorkers()},
 		} {
@@ -183,7 +240,7 @@ func TestQueuedPCM(t *testing.T) {
 				}
 
 				workers = out.Workers
-				if (workers != nil) != (!scalar && settings.RenderWorkers > 1) {
+				if (workers != nil) != (!scalar && settings.RenderWorkers != 1) {
 					t.Fatalf("unexpected worker pool: scalar=%t requested=%d",
 						scalar,
 						settings.RenderWorkers)

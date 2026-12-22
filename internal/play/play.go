@@ -88,9 +88,9 @@ func Playlist(pl *playlist.Playlist, features []playbackFeature.Feature, setting
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
 	r := newRenderer(ctx, settings.NumPremixBuffers)
+	r.offline = device.GetKind(waveOut) == deviceCommon.KindFile && !settings.RecordLive
 	if profile != nil {
 		r.profile = profile
-		r.offline = device.GetKind(waveOut) == deviceCommon.KindFile && !settings.RecordLive
 		r.report = func(message string) { logger.Println(message) }
 	}
 
@@ -169,6 +169,10 @@ func getFeatureByType[T playbackFeature.Feature](features []playbackFeature.Feat
 	}
 
 	return empty, false
+}
+
+type queueAwareWorkers interface {
+	SetPlaybackQueue(func() int64)
 }
 
 type renderer struct {
@@ -345,6 +349,12 @@ playlistLoop:
 
 			if err := p.session.Configure(&us); err != nil {
 				return errors.Join(err, p.session.Close())
+			}
+		}
+
+		if out.Workers != nil && !p.offline {
+			if live, ok := any(out.Workers).(queueAwareWorkers); ok {
+				live.SetPlaybackQueue(us.Transport.QueuedFrames)
 			}
 		}
 

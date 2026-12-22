@@ -13,6 +13,7 @@ type Settings struct {
 	CubicInterpolation  bool   `pflag:"cubic-interpolation" env:"cubic_interpolation" usage:"use four-point cubic instead of linear PCM interpolation"`
 	ITLongChannelOutput bool   `pflag:"it-long" env:"it_long" usage:"enable Impulse Tracker long channel display"`
 	ITEnableNNA         bool   `pflag:"it-enable-nna" env:"it_enable_nna" usage:"enable Impulse Tracker New Note Actions"`
+	ITAllSubsongs       bool   `pflag:"it-all-subsongs" env:"it_all_subsongs" usage:"play all IT subsongs consecutively without repeats"`
 }
 
 func DefaultRenderWorkers() int {

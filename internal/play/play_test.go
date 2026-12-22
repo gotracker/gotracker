@@ -187,6 +187,18 @@ func TestWorkerQueue(t *testing.T) {
 		list.Add(playlist.Song{Filepath: "../../test/ode_to_protracker.mod"})
 		cfg := &deviceCommon.Settings{Channels: 2, SamplesPerSecond: 48000}
 		err := queue.renderSongs(list, nil, &Settings{}, cfg, func(engine machine.MachineTicker, _ *deviceCommon.Settings, out *sampler.Sampler, _ time.Duration, _ tracing.Tracer) error {
+			wantPeriod := 0
+			if offline {
+				wantPeriod = 2400
+			}
+
+			if out.RenderPeriodFrames != wantPeriod {
+				t.Fatalf("offline=%t: render period %d, want %d",
+					offline,
+					out.RenderPeriodFrames,
+					wantPeriod)
+			}
+
 			before := reads
 			if err := engine.Tick(out); err != nil {
 				return err

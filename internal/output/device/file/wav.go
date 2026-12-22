@@ -18,16 +18,15 @@ type fileWav struct {
 	mix     mixing.Mixer
 	sampFmt sampling.Format
 
-	f  *os.File
-	w  *bufio.Writer
-	sz uint32
+	f            *os.File
+	w            *bufio.Writer
+	sz           uint32
+	riffOverhead uint32
 }
 
-const (
-	wavFileChunkSizePos     = 4
-	wavFileSubchunk2SizePos = 40
-	wavMaxDataSize          = (math.MaxUint32 - 36) &^ 1
-)
+const wavFileChunkSizePos = 4
+
+var errWAVSizeLimit = errors.New("WAV output exceeds RIFF size limit")
 
 func newFileWavDevice(settings deviceCommon.Settings) (File, error) {
 	if err := validateFileSettings(settings); err != nil {
@@ -39,6 +38,7 @@ func newFileWavDevice(settings deviceCommon.Settings) (File, error) {
 			Channels: settings.Channels,
 		},
 	}
+
 	switch settings.BitsPerSample {
 	case 8:
 		fd.sampFmt = sampling.Format8BitUnsigned
@@ -70,9 +70,11 @@ func newFileWavDevice(settings deviceCommon.Settings) (File, error) {
 	if _, err := w.Write([]byte{'R', 'I', 'F', 'F'}); err != nil { // ChunkID
 		return nil, err
 	}
+
 	if err := binary.Write(w, binary.LittleEndian, uint32(0)); err != nil { // ChunkSize
 		return nil, err
 	}
+
 	if _, err := w.Write([]byte{'W', 'A', 'V', 'E'}); err != nil { // Format
 		return nil, err
 	}
@@ -81,33 +83,52 @@ func newFileWavDevice(settings deviceCommon.Settings) (File, error) {
 	if _, err := w.Write([]byte{'f', 'm', 't', ' '}); err != nil { // Subchunk1ID
 		return nil, err
 	}
-	if err := binary.Write(w, binary.LittleEndian, uint32(16)); err != nil { // Subchunk1Size
+
+	formatSize := uint32(16)
+	if settings.WAVFormatEx {
+		formatSize += 2
+	}
+
+	fd.riffOverhead = 20 + formatSize
+	if err := binary.Write(w, binary.LittleEndian, formatSize); err != nil { // Subchunk1Size
 		return nil, err
 	}
-	// = win32.WAVEFORMATEX (before the CbSize)
+
 	if err := binary.Write(w, binary.LittleEndian, uint16(0x001)); err != nil { // AudioFormat // = win32.WAVE_FORMAT_PCM
 		return nil, err
 	}
+
 	if err := binary.Write(w, binary.LittleEndian, uint16(settings.Channels)); err != nil { // NumChannels
 		return nil, err
 	}
+
 	if err := binary.Write(w, binary.LittleEndian, uint32(settings.SamplesPerSecond)); err != nil { // SampleRate
 		return nil, err
 	}
+
 	if err := binary.Write(w, binary.LittleEndian, byteRate); err != nil { // ByteRate
 		return nil, err
 	}
+
 	if err := binary.Write(w, binary.LittleEndian, uint16(blockAlign)); err != nil { // BlockAlign
 		return nil, err
 	}
+
 	if err := binary.Write(w, binary.LittleEndian, uint16(settings.BitsPerSample)); err != nil { // BitsPerSample
 		return nil, err
+	}
+
+	if settings.WAVFormatEx {
+		if err := binary.Write(w, binary.LittleEndian, uint16(0)); err != nil {
+			return nil, err
+		}
 	}
 
 	// data header
 	if _, err := w.Write([]byte{'d', 'a', 't', 'a'}); err != nil { // Subchunk2ID
 		return nil, err
 	}
+
 	if err := binary.Write(w, binary.LittleEndian, uint32(0)); err != nil { // Subchunk2Size
 		return nil, err
 	}
@@ -125,6 +146,7 @@ func (d *fileWav) Play(in <-chan *deviceCommon.Buffer, onWrittenCallback Written
 
 // PlayWithCtx starts the wave output device playing
 func (d *fileWav) PlayWithCtx(ctx context.Context, in <-chan *deviceCommon.Buffer, onWrittenCallback WrittenCallback) error {
+	maxDataSize := uint64((math.MaxUint32 - d.riffOverhead) &^ 1)
 	for {
 		select {
 		case <-ctx.Done():
@@ -136,9 +158,9 @@ func (d *fileWav) PlayWithCtx(ctx context.Context, in <-chan *deviceCommon.Buffe
 
 			metadata := row.Row
 			pcm := row.PCM(d.mix.Channels, d.sampFmt)
-			if uint64(d.sz)+uint64(len(pcm)) > wavMaxDataSize {
+			if uint64(d.sz)+uint64(len(pcm)) > maxDataSize {
 				row.Release()
-				return errors.New("WAV output exceeds RIFF size limit")
+				return errWAVSizeLimit
 			}
 
 			sz, err := d.w.Write(pcm)
@@ -169,13 +191,14 @@ func (d *fileWav) Close() error {
 
 	if err == nil {
 		var size [4]byte
-		binary.LittleEndian.PutUint32(size[:], 36+d.sz+padding)
+		binary.LittleEndian.PutUint32(size[:], d.riffOverhead+d.sz+padding)
 		_, err = d.f.WriteAt(size[:], wavFileChunkSizePos)
 		if err == nil {
 			binary.LittleEndian.PutUint32(size[:], d.sz)
-			_, err = d.f.WriteAt(size[:], wavFileSubchunk2SizePos)
+			_, err = d.f.WriteAt(size[:], int64(d.riffOverhead)+4)
 		}
 	}
+
 	d.w = nil
 	return errors.Join(err, d.f.Close())
 }

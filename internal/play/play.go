@@ -206,6 +206,10 @@ func (p *renderer) acquire() *deviceCommon.Buffer {
 
 func (p *renderer) newSampler(cfg *deviceCommon.Settings, disableBlocks bool) *sampler.Sampler {
 	out := sampler.NewSampler(cfg.SamplesPerSecond, cfg.Channels, float32(cfg.StereoSeparation)/100, nil)
+	if p.offline {
+		out.RenderPeriodFrames = out.SampleRate / 20
+	}
+
 	out.Mixer().DisableBlockVoices = disableBlocks
 	if cfg.Channels == 2 {
 		out.Stereo = &mixing.StereoMixer{DisableBlockVoices: disableBlocks}
@@ -332,6 +336,7 @@ playlistLoop:
 		}
 
 		us.CubicInterpolation = renderSettings.CubicInterpolation
+		us.ITAllSubsongs = renderSettings.ITAllSubsongs
 		us.SkipRowText = p.offline
 		us.Transport.QueuedFrames = p.queued.Load
 		if p.configure != nil {

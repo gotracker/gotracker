@@ -97,9 +97,16 @@ func TestWAVRejectsInvalidSettingsBeforeOpening(t *testing.T) {
 }
 
 func TestWAVSizeLimit(t *testing.T) {
+	testWAVSizeLimit(t, false, 44)
+	testWAVSizeLimit(t, true, 46)
+}
+
+func testWAVSizeLimit(t *testing.T, formatEx bool, headerSize int) {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "limit.wav")
 	device, err := newFileWavDevice(deviceCommon.Settings{
 		Filepath:         path,
+		WAVFormatEx:      formatEx,
 		Channels:         1,
 		SamplesPerSecond: 8000,
 		BitsPerSample:    8,
@@ -109,7 +116,7 @@ func TestWAVSizeLimit(t *testing.T) {
 	}
 
 	wav := device.(*fileWav)
-	wav.sz = math.MaxUint32 - 38
+	wav.sz = math.MaxUint32 - uint32(headerSize-8) - 2
 	free := deviceCommon.NewBuffers(2)
 	queue := make(chan *deviceCommon.Buffer, 2)
 	for range 2 {
@@ -129,17 +136,18 @@ func TestWAVSizeLimit(t *testing.T) {
 		t.Fatal(closeErr)
 	}
 
-	data, readErr := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("play returned unexpected error: %v",
+	if err != errWAVSizeLimit {
+		t.Fatalf("formatEx=%t: expected RIFF size limit error, got %v",
+			formatEx,
 			err)
 	}
 
+	data, readErr := os.ReadFile(path)
 	if readErr != nil {
 		t.Fatalf("read returned unexpected error: %v",
 			readErr)
 	}
-	if written != 1 || len(free) != 2 || len(data) != 45 || binary.LittleEndian.Uint32(data[4:]) != math.MaxUint32-1 {
+	if written != 1 || len(free) != 2 || len(data) != headerSize+1 || binary.LittleEndian.Uint32(data[4:]) != math.MaxUint32-1 {
 		t.Fatalf("callbacks %d, buffers %d, data %x",
 			written,
 			len(free),
@@ -148,8 +156,14 @@ func TestWAVSizeLimit(t *testing.T) {
 }
 
 func TestWAVQueuedFrames(t *testing.T) {
+	testWAVQueuedFrames(t, false, 44)
+	testWAVQueuedFrames(t, true, 46)
+}
+
+func testWAVQueuedFrames(t *testing.T, formatEx bool, headerSize int) {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "queued.wav")
-	device, err := newFileWavDevice(deviceCommon.Settings{Filepath: path, Channels: 2, SamplesPerSecond: 48000, BitsPerSample: 16})
+	device, err := newFileWavDevice(deviceCommon.Settings{Filepath: path, WAVFormatEx: formatEx, Channels: 2, SamplesPerSecond: 48000, BitsPerSample: 16})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +189,9 @@ func TestWAVQueuedFrames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(data) != 44+len(want) || int(binary.LittleEndian.Uint32(data[4:])) != len(data)-8 || int(binary.LittleEndian.Uint32(data[40:])) != len(want) || !bytes.Equal(data[44:], want) {
+	if len(data) != headerSize+len(want) || int(binary.LittleEndian.Uint32(data[4:])) != len(data)-8 ||
+		int(binary.LittleEndian.Uint32(data[16:])) != headerSize-28 || formatEx && binary.LittleEndian.Uint16(data[36:]) != 0 ||
+		string(data[headerSize-8:headerSize-4]) != "data" || int(binary.LittleEndian.Uint32(data[headerSize-4:])) != len(want) || !bytes.Equal(data[headerSize:], want) {
 		t.Fatalf("incorrect WAV lengths or payload: %x", data)
 	}
 }

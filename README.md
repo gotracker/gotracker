@@ -293,6 +293,13 @@ moved to check rejection. For Carla, check the rack index and program change
 against that release. With JACK, disconnect a selected port and stop the
 server in separate runs; expect a reported failure, then restore and replay.
 
+## IT subsongs
+
+By default, playback stops at the end of the selected song. Use `-o` to
+start at a particular order. With song repeats disabled, `--it-all-subsongs`
+continues at the first unplayed IT order after each ending. Channels start
+fresh, but shared effects and the mixer clock continue.
+
 ## Parallel rendering
 
 The default, `--render-workers=0`, allows up to four workers, including the

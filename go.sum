@@ -13,8 +13,8 @@ github.com/gotracker/goaudiofile v1.1.0 h1:F6/Uwi+dUuGoqNEGRvYUqwsz5ypi+iadd49US
 github.com/gotracker/goaudiofile v1.1.0/go.mod h1:mX/CjpkoClUFrGQ8MU6x2hm4ma/ClQTh83wwHhLC7RY=
 github.com/gotracker/opl2 v1.1.0 h1:GvkpyOlq3jdjxUcgZOoaYNLnw4vxtrodHzCIfh7Q3NA=
 github.com/gotracker/opl2 v1.1.0/go.mod h1:lY9ILQkqJi1qzWf2blZ8WuGLr//7qyv69U9rJSOCvww=
-github.com/gotracker/playback v1.6.2 h1:L5cEKFd4yqiXYObxNFJJWXRiBWxggp6bejMg3EFZghk=
-github.com/gotracker/playback v1.6.2/go.mod h1:Gt0kUqpMXMPu6mLCLyVLybbjx27OsJr6cNzhMA1z9RI=
+github.com/gotracker/playback v1.7.0 h1:jdwDCFWNvsVQONh6DtnCLdaR5RZIeuwK22EsPPhCqQk=
+github.com/gotracker/playback v1.7.0/go.mod h1:Gt0kUqpMXMPu6mLCLyVLybbjx27OsJr6cNzhMA1z9RI=
 github.com/hashicorp/go-envparse v0.1.0 h1:bE++6bhIsNCPLvgDZkYqo3nA+/PFI51pkrHdmPSDFPY=
 github.com/hashicorp/go-envparse v0.1.0/go.mod h1:OHheN1GoygLlAkTlXLXvAdnXdZxy8JUweQ1rAXx1xnc=
 github.com/heucuva/comparison v1.0.0 h1:xxXNKS9GKHetQavOz35FitlAXWvmvM3U6M5IRIw7kN8=
@@ -61,8 +61,8 @@ github.com/spf13/pflag v1.1.0/go.mod h1:McXfInJRrz4CZXVZOBLb0bTZqETkiAhM9Iw0y3An
 go.yaml.in/yaml/v3 v3.0.4/go.mod h1:DhzuOOF2ATzADvBadXxruRBLzYTpT36CKvDb3+aBEFg=
 go.yaml.in/yaml/v3 v3.0.6 h1:zcDfvjXEqTQmpjniUBLc91xYJMB2c4QOFxEF/LCEckM=
 go.yaml.in/yaml/v3 v3.0.6/go.mod h1:HVTZu1O7/Vkt2N+BFy8Zza+lnLsABggaTM2ZpNIGuKg=
-golang.org/x/exp v0.0.0-20261218190411-d2ce13eaf1d9 h1:M7FThQeYrYFhL8HklGRRHAxamyWjSOKidYFmgLNOEWw=
-golang.org/x/exp v0.0.0-20261218190411-d2ce13eaf1d9/go.mod h1:yQNWZSf4gBbOR5JnOhNe004XISHw2NlzKE9YD4krasM=
+golang.org/x/exp v0.0.0-20261221221335-b60be12c2001 h1:3lIWPYDjtq0tNi9p9znXm2uQA+O8wCwfsFJo1YX3iuo=
+golang.org/x/exp v0.0.0-20261221221335-b60be12c2001/go.mod h1:yQNWZSf4gBbOR5JnOhNe004XISHw2NlzKE9YD4krasM=
 golang.org/x/sys v0.0.0-20190222072716-a9d3bda3a223/go.mod h1:STP8DvDyc/dI5b8T5hshtkjS+E42TnysNCUPdjciGhY=
 golang.org/x/sys v0.0.0-20191026070338-33540a1f6037/go.mod h1:h1NjWce9XRLGQEsW7wpKNCjG9DtNlClVuFLEZdDNbEs=
 golang.org/x/sys v0.1.0/go.mod h1:oPkhp1MJrh7nUepCBck5+mAzfO9JrbApNNgaTdGDITg=

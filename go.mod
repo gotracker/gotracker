@@ -8,7 +8,7 @@ require (
 	github.com/Masterminds/semver v1.5.0
 	github.com/cheggaaa/pb v1.0.30
 	github.com/gotracker/goaudiofile v1.1.0
-	github.com/gotracker/playback v1.6.2
+	github.com/gotracker/playback v1.7.0
 	github.com/hashicorp/go-envparse v0.1.0
 	github.com/heucuva/go-directsound v1.0.1
 	github.com/heucuva/go-win32 v1.0.1
@@ -19,7 +19,7 @@ require (
 	github.com/mewkiz/flac v1.0.14
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0
-	golang.org/x/exp v0.0.0-20261218190411-d2ce13eaf1d9
+	golang.org/x/exp v0.0.0-20261221221335-b60be12c2001
 	golang.org/x/sys v0.51.0
 	gopkg.in/yaml.v2 v2.4.0
 )
@@ -36,4 +36,5 @@ require (
 	github.com/mewpkg/term v0.0.0-20241026122259-37a80af23985 // indirect
 	github.com/russross/blackfriday/v2 v2.1.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
+	gonum.org/v1/gonum v0.18.0 // indirect
 )

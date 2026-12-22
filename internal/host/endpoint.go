@@ -71,6 +71,14 @@ func (port *endpoint) receive(event plugin.MIDIEvent, when time.Time) {
 
 func (port *endpoint) run() {
 	defer close(port.done)
+	deliver := func(item scheduled) error {
+		return port.output.Write(item.event)
+	}
+
+	if timed, ok := port.output.(interface{ writeScheduled(scheduled) error }); ok {
+		deliver = timed.writeScheduled
+	}
+
 	var state notes
 	var running bool
 	cleanup := func() error {
@@ -134,14 +142,15 @@ func (port *endpoint) run() {
 				continue
 			}
 
-			event := pending[0].event
+			item := pending[0]
 			pending[0] = scheduled{}
 			pending = pending[1:]
-			if err := port.output.Write(event); err != nil {
+			if err := deliver(item); err != nil {
 				port.writeErr = err
 				return
 			}
 
+			event := item.event
 			if event.SysEx == nil {
 				state.record(event.Short)
 				switch event.Short[0] {

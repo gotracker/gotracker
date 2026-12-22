@@ -25,16 +25,16 @@ Files from/of the following formats/trackers:
   * Sound Card
     * WinMM (`WAVE_MAPPER` device)
     * DirectSound (via optional build flag: `directsound`)
-    * PulseAudio (via optional build flag: `pulseaudio`) - NOTE: Not recommended except for WSL (Linux) builds!
+    * PulseAudio (via optional build flag: `pulseaudio`; use the Linux build for WSL2)
   * File
     * Wave/RIFF file (built-in)
     * Flac (via optional build flag: `flac`)
   * Native routing (amd64 only)
     * JACK audio and MIDI (via optional build flag: `jack`)
     * VST2 effects and instruments (via optional build flag: `vst2`)
-* Linux
+* Linux, including Ubuntu 20.04 or newer running under WSL2
   * Sound Card
-    * PulseAudio
+    * PulseAudio (built-in)
   * File
     * Wave/RIFF file (built-in)
     * Flac (via optional build flag: `flac`)
@@ -43,15 +43,11 @@ Files from/of the following formats/trackers:
 
 ### What you need
 
-For a Windows build, we recommend the following:
-* Windows 2000 (or newer) - we used Windows 11 Pro (Windows 11 Version 23H2 - 22631.3007)
-* Visual Studio Code
-  * Go extension for VSCode v0.19.0 (or newer) 
-  * Go v1.21.5 (or newer)
-
-For a non-Windows (e.g.: Linux) build, we recommend the following:
-* Ubuntu 20.04 (or newer) - we used Ubuntu 22.04.2 LTS running in WSL2
-* Go v1.21.5 (or newer)
+Use Go 1.26 or newer on Windows or Linux, including **Ubuntu 20.04 or newer
+under WSL2**. For WSL2, install Go and run the Linux build commands inside
+Ubuntu. The module selects Go 1.27.5 as its preferred toolchain. GoTracker builds against the
+published Playback v1.7.0 module without a sibling checkout or cgo. MSVC is
+only needed to build the Windows test DLLs, not to build GoTracker.
 
 ### How to build (on Windows)
 
@@ -79,7 +75,7 @@ Opening a route whose backend was omitted reports the required tag and
 follows the usual fallback or strict-mode rules. Build tags do not grant
 permission to load a DLL.
 
-### How to build (on Linux)
+### How to build (on Linux and WSL2)
 
 1. Build the player with the following commands
    ```bash
@@ -87,13 +83,27 @@ permission to load a DLL.
    go build
    ```
 
-NOTE: In order to use PulseAudio, you must have your `PULSE_SERVER` connection string environment variable configured:
-* e.g.:
-  ```bash
-  PULSE_SERVER=tcp:127.0.0.1:4713
-  ```
-  (*Take note that there are bugs associated with TCP connection strings; see bugs section below*)
-  For more information about the `PULSE_SERVER` environment variable, please see the [PulseAudio documentation](https://www.freedesktop.org/wiki/Software/PulseAudio/Documentation/User/ServerStrings/).
+On **WSL2 with Ubuntu 20.04 or newer**, the Linux build plays audio through
+PulseAudio without a build tag. If WSLg is available, keep the `PULSE_SERVER`
+value it sets for you. To check the connection setting and play a module,
+run these commands in Ubuntu:
+
+```bash
+echo "$PULSE_SERVER"
+./gotracker play song.it
+```
+
+Without WSLg, set `PULSE_SERVER` to a PulseAudio server reachable from
+Ubuntu. For example, if the server runs on the Windows host, replace
+`HOST_IP` with its address as seen from WSL2 and include the TCP port:
+
+```bash
+export PULSE_SERVER=tcp:HOST_IP:4713
+```
+
+See the [PulseAudio server string documentation](https://www.freedesktop.org/wiki/Software/PulseAudio/Documentation/User/ServerStrings/)
+for other connection options. WAV and FLAC file export do not require an
+audio server. For WinMM, DirectSound, JACK or VST2, use the Windows build.
 
 ## How does it work?
 
@@ -209,7 +219,9 @@ Feedback is never echoed to MIDI. Reopen the profile after rearranging a rack.
 * REAPER: adapt `reaper` to your project's `.ReaperOSC` control-surface
   patterns and exact FX name. Send the configured identity feedback within
   one second of opening; a `query` address can request an update if supported.
-  Track, FX and parameter placeholders expand to the configured indices.
+  Use `{track}` and `{fx}` in `identity`, `query`, `address` and `feedback`
+  so they refer to the same FX after remapping. In `address` and `feedback`,
+  `{param}` selects the parameter. Single OSC messages and bundles work.
 * Carla: match `device` to the engine's OSC name and `rack` to the current
   plugin ID. `set_parameter_value` takes an integer and float; `set_program`
   takes an integer. Verify the rack order yourself before starting. Use the
@@ -226,6 +238,23 @@ Feedback is never echoed to MIDI. Reopen the profile after rearranging a rack.
   only one client can bind it. Discovery checks version, ranges and quantization
   at startup. Do not also map the same parameter to MIDI CC.
 
+### Virtual host tests
+
+From the GoTracker module directory, test against published dependencies
+without connecting to an installed host or opening a hardware port:
+
+```powershell
+$env:CGO_ENABLED = '0'
+$env:GOWORK = 'off'
+$env:GOTRACKER_TEST_LIVE = '0'
+go test -mod=readonly -count=1 ./...
+```
+
+The default suite checks bundled REAPER identity and feedback, the Carla
+profile with loopback OSC and virtual JACK, and the script-free Live profile
+with virtual MIDI clock, CC, notes and audio capture. It does not establish
+compatibility with any installed version of those hosts.
+
 For local Windows fixture tests, set `GOTRACKER_TEST_CL` to the full path to
 MSVC's Hostx64/x64 compiler, `CGO_ENABLED=0`, and optionally
 `GOTRACKER_TEST_EDITOR=1`. Run `go test -tags vst2 -count=1 ./internal/vst ./internal/host`.
@@ -237,9 +266,11 @@ Use a disposable project and a dedicated cable at low monitor volume. From
 the GoTracker module directory, select a trusted independent or leader profile.
 The following test opens **approved slot 1 twice**, sets parameter 0 to 50%,
 and sends MIDI note 60 on an assigned output, including transport if enabled.
-Use an OSC feedback address for a controller or a quiet stereo return for a
-synth. For a JACK profile, add `-tags jack` to the `go test` command below.
-No external test runs by default.
+Use an OSC feedback address for a controller. For a synth, configure a MIDI
+output and a separate stereo return. The first 100 ms must be quiet on both
+channels (absolute sample values at most 0.001); silence any other inputs or
+lingering tails before testing. For JACK, add `-tags jack` to the `go test`
+command below. No external test runs by default.
 
 ```powershell
 $env:CGO_ENABLED = '0'

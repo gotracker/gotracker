@@ -77,12 +77,16 @@ func (client *jackClient) disconnect() {
 }
 
 func (client *jackClient) Write(event plugin.MIDIEvent) error {
+	return client.writeScheduled(scheduled{when: time.Now(), event: event})
+}
+
+func (client *jackClient) writeScheduled(item scheduled) error {
 	if client.lost.Load() {
 		return io.ErrClosedPipe
 	}
 
 	select {
-	case client.output <- scheduled{time.Now(), event}:
+	case client.output <- item:
 		return nil
 	default:
 		return errors.New("JACK MIDI queue full")

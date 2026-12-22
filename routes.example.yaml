@@ -123,13 +123,13 @@ reaper:
         listen: '127.0.0.1:8001'
         track: '1'
         device: '2'
-        identity: /track/1/fx/2/name
+        identity: '/track/{track}/fx/{fx}/name'
         expect: ReaDelay
         mappings:
           0:
             address: '/track/{track}/fx/{fx}/param/{param}/value'
             parameter: 1
-            feedback: /track/1/fx/2/param/1/value
+            feedback: '/track/{track}/fx/{fx}/param/{param}/value'
 
 carla:
   slots:

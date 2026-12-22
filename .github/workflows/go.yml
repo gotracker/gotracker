@@ -6,31 +6,42 @@ on:
   pull_request:
     branches: [ main ]
 
+permissions:
+  contents: read
+
+env:
+  CGO_ENABLED: '0'
+  GOWORK: 'off'
+  GOTRACKER_TEST_LIVE: '0'
+
 jobs:
-
   build:
-    name: Build
-    runs-on: ubuntu-latest
+    name: ${{ matrix.name }}
+    strategy:
+      matrix:
+        include:
+          - name: Build
+            os: ubuntu-latest
+          - name: Windows
+            os: windows-latest
+    runs-on: ${{ matrix.os }}
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
 
-    - name: Set up Go 1.x
-      uses: actions/setup-go@v2
-      with:
-        go-version: ^1.24
+      - name: Build
+        run: go build -mod=readonly ./...
 
-    - name: Check out code into the Go module directory
-      uses: actions/checkout@v2
+      - name: Test including virtual hosts
+        run: go test -mod=readonly -count=1 ./...
 
-    - name: Get dependencies
-      run: |
-        go get -v -t -d ./...
-        if [ -f Gopkg.toml ]; then
-            curl https://raw.githubusercontent.com/golang/dep/master/install.sh | sh
-            dep ensure
-        fi
-
-    - name: Build
-      run: go build -v ./...
-
-    - name: Test
-      run: go test -v ./...
+      - name: Test optional Windows backends and VST2 fixtures
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $env:GOTRACKER_TEST_CL = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Tools\MSVC\*\bin\Hostx64\x64\cl.exe' | Select-Object -First 1
+          if (-not $env:GOTRACKER_TEST_CL) { throw 'Missing x64 MSVC compiler for native test fixtures' }
+          go test -mod=readonly -count=1 -tags 'directsound,flac,jack,vst2,pulseaudio' ./...

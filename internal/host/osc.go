@@ -43,6 +43,7 @@ type remoteControl struct {
 	conn         *net.UDPConn
 	peer         *net.UDPAddr
 	mappings     map[int]OSCMapping
+	buffered     []*osc.Message
 	queue        chan controlValue
 	done         chan struct{}
 	closeOnce    sync.Once
@@ -84,23 +85,41 @@ func (remote *remoteControl) write(msg *osc.Message) error {
 	return err
 }
 
+func (remote *remoteControl) bufferBundle(bundle *osc.Bundle) {
+	remote.buffered = append(remote.buffered, bundle.Messages...)
+	for _, nested := range bundle.Bundles {
+		remote.bufferBundle(nested)
+	}
+}
+
 func (remote *remoteControl) read(deadline time.Time, buffer []byte) (*osc.Message, error) {
 	remote.conn.SetReadDeadline(deadline)
-	for {
+	for len(remote.buffered) == 0 {
 		count, from, err := remote.conn.ReadFromUDP(buffer)
 		if err != nil {
 			return nil, err
 		}
 
-		if !from.IP.Equal(remote.peer.IP) || count == 0 || buffer[0] != '/' {
+		if !from.IP.Equal(remote.peer.IP) || count == 0 {
 			continue
 		}
 
 		packet, err := osc.ParsePacket(string(buffer[:count]))
-		if msg, ok := packet.(*osc.Message); err == nil && ok {
-			return msg, nil
+		if err != nil {
+			continue
+		}
+
+		switch packet := packet.(type) {
+		case *osc.Message:
+			return packet, nil
+		case *osc.Bundle:
+			remote.bufferBundle(packet)
 		}
 	}
+
+	message := remote.buffered[0]
+	remote.buffered = remote.buffered[1:]
+	return message, nil
 }
 
 func (remote *remoteControl) query(path string, indices ...int32) ([]any, error) {
@@ -139,6 +158,10 @@ func (remote *remoteControl) query(path string, indices ...int32) ([]any, error)
 	}
 }
 
+func (config OSCConfig) reaperAddress(address string) string {
+	return strings.NewReplacer("{track}", config.Track, "{fx}", config.Device).Replace(address)
+}
+
 func (config OSCConfig) mapping(mapping OSCMapping) (OSCMapping, error) {
 	if _, ok := oscNumber(mapping.Min); !ok {
 		return mapping, errors.New("invalid minimum")
@@ -172,9 +195,9 @@ func (config OSCConfig) mapping(mapping OSCMapping) (OSCMapping, error) {
 			return mapping, errors.New("REAPER requires an FX identity feedback address and expected name")
 		}
 
-		replace := strings.NewReplacer("{track}", config.Track, "{fx}", config.Device, "{param}", strconv.Itoa(int(mapping.Parameter)))
-		mapping.Address = replace.Replace(mapping.Address)
-		mapping.Feedback = replace.Replace(mapping.Feedback)
+		param := strconv.Itoa(int(mapping.Parameter))
+		mapping.Address = strings.ReplaceAll(config.reaperAddress(mapping.Address), "{param}", param)
+		mapping.Feedback = strings.ReplaceAll(config.reaperAddress(mapping.Feedback), "{param}", param)
 		mapping.Min, mapping.Max, mapping.Integer = 0, 1, false
 	}
 
@@ -353,6 +376,11 @@ func openOSC(config OSCConfig) (*remoteControl, error) {
 		}
 
 	case "generic", "reaper", "carla":
+		if config.Mode == "reaper" {
+			config.Identity = config.reaperAddress(config.Identity)
+			config.Query = config.reaperAddress(config.Query)
+		}
+
 		if config.Identity != "" {
 			if config.Query != "" {
 				if err := remote.write(osc.NewMessage(config.Query)); err != nil {

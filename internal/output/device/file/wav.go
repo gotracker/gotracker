@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 
 	deviceCommon "github.com/gotracker/gotracker/internal/output/device/common"
@@ -25,9 +26,14 @@ type fileWav struct {
 const (
 	wavFileChunkSizePos     = 4
 	wavFileSubchunk2SizePos = 40
+	wavMaxDataSize          = (math.MaxUint32 - 36) &^ 1
 )
 
 func newFileWavDevice(settings deviceCommon.Settings) (File, error) {
+	if err := validateFileSettings(settings); err != nil {
+		return nil, err
+	}
+
 	fd := fileWav{
 		mix: mixing.Mixer{
 			Channels: settings.Channels,
@@ -43,6 +49,13 @@ func newFileWavDevice(settings deviceCommon.Settings) (File, error) {
 			settings.BitsPerSample)
 	}
 
+	blockAlign := settings.Channels * settings.BitsPerSample / 8
+	if int64(settings.SamplesPerSecond) > math.MaxUint32/int64(blockAlign) {
+		return nil, fmt.Errorf("WAV byte rate exceeds 32 bits at %d Hz",
+			settings.SamplesPerSecond)
+	}
+
+	byteRate := uint32(settings.SamplesPerSecond) * uint32(blockAlign)
 	f, err := os.OpenFile(settings.Filepath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0644)
 	if err != nil {
 		return nil, err
@@ -51,9 +64,6 @@ func newFileWavDevice(settings deviceCommon.Settings) (File, error) {
 	if f == nil {
 		return nil, errors.New("unexpected file error")
 	}
-
-	byteRate := settings.SamplesPerSecond * settings.Channels * settings.BitsPerSample / 8
-	blockAlign := settings.Channels * settings.BitsPerSample / 8
 
 	w := bufio.NewWriter(f)
 	// RIFF header
@@ -84,7 +94,7 @@ func newFileWavDevice(settings deviceCommon.Settings) (File, error) {
 	if err := binary.Write(w, binary.LittleEndian, uint32(settings.SamplesPerSecond)); err != nil { // SampleRate
 		return nil, err
 	}
-	if err := binary.Write(w, binary.LittleEndian, uint32(byteRate)); err != nil { // ByteRate
+	if err := binary.Write(w, binary.LittleEndian, byteRate); err != nil { // ByteRate
 		return nil, err
 	}
 	if err := binary.Write(w, binary.LittleEndian, uint16(blockAlign)); err != nil { // BlockAlign
@@ -115,25 +125,23 @@ func (d *fileWav) Play(in <-chan *deviceCommon.Buffer, onWrittenCallback Written
 
 // PlayWithCtx starts the wave output device playing
 func (d *fileWav) PlayWithCtx(ctx context.Context, in <-chan *deviceCommon.Buffer, onWrittenCallback WrittenCallback) error {
-	panmixer := mixing.GetPanMixer(d.mix.Channels)
-	if panmixer == nil {
-		return errors.New("invalid pan mixer - check channel count")
-	}
-
-	myCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
 	for {
 		select {
-		case <-myCtx.Done():
-			return myCtx.Err()
+		case <-ctx.Done():
+			return ctx.Err()
 		case row, ok := <-in:
 			if !ok {
 				return nil
 			}
 
 			metadata := row.Row
-			sz, err := d.w.Write(row.PCM(d.mix.Channels, d.sampFmt))
+			pcm := row.PCM(d.mix.Channels, d.sampFmt)
+			if uint64(d.sz)+uint64(len(pcm)) > wavMaxDataSize {
+				row.Release()
+				return errors.New("WAV output exceeds RIFF size limit")
+			}
+
+			sz, err := d.w.Write(pcm)
 			row.Release()
 			if err != nil {
 				return err

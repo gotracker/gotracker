@@ -15,6 +15,23 @@ import (
 	"github.com/mewkiz/flac"
 )
 
+func TestFLACRejectsInvalidSettingsBeforeOpening(t *testing.T) {
+	invalid := []deviceCommon.Settings{
+		{Channels: 2, SamplesPerSecond: 655360, BitsPerSample: 16},
+		{Channels: 2, SamplesPerSecond: 65536, BitsPerSample: 16},
+	}
+
+	for _, bits := range []int{0, 12, 20, 32} {
+		invalid = append(invalid, deviceCommon.Settings{
+			Channels:         2,
+			SamplesPerSecond: 44100,
+			BitsPerSample:    bits,
+		})
+	}
+
+	testInvalidFileSettings(t, newFileFlacDevice, invalid...)
+}
+
 func TestFLACQueuedFrames(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "queued.flac")
 	device, err := newFileFlacDevice(deviceCommon.Settings{Filepath: path, Channels: 2, SamplesPerSecond: 48000, BitsPerSample: 16})

@@ -40,6 +40,60 @@ func TestBufferOwnership(t *testing.T) {
 	}
 }
 
+func TestStereoBufferOutputLayouts(t *testing.T) {
+	bus := mixing.StereoMixer{
+		Frames: []mixing.StereoFrame{
+			{0.25, -0.125},
+			{1, -1},
+			{0, 0},
+		},
+	}
+
+	matrices := mixing.MixBuffer{
+		{Channels: 2, StaticMatrix: volume.StaticMatrix{0.25, -0.125}},
+		{Channels: 2, StaticMatrix: volume.StaticMatrix{1, -1}},
+		{Channels: 2},
+	}
+
+	var buffer Buffer
+	buffer.Stereo(render.RowRender{}, &bus)
+	for _, channels := range []int{1, 2, 4, 1} {
+		for format := sampling.Format8BitUnsigned; format <= sampling.Format64BitBEFloat; format++ {
+			want := matrices.AppendPCM(nil, channels, 1, sampling.GetFormatter(format))
+			if got := buffer.PCM(channels, format); !bytes.Equal(got, want) {
+				t.Fatalf("%d channels, format %d: got %x, want %x",
+					channels,
+					format,
+					got,
+					want)
+			}
+		}
+
+		for _, bits := range []int{8, 16, 24, 32} {
+			got := buffer.Ints(channels, bits)
+			for lane, want := range matrices.ToIntStream(channels, len(matrices), bits, 1) {
+				if !slices.Equal(got[lane], want) {
+					t.Fatalf("%d channels, %d bits, lane %d: got %v, want %v",
+						channels,
+						bits,
+						lane,
+						got[lane],
+						want)
+				}
+			}
+		}
+
+		if allocs := testing.AllocsPerRun(50, func() {
+			buffer.PCM(channels, sampling.Format64BitBEFloat)
+			buffer.Ints(channels, 24)
+		}); allocs != 0 {
+			t.Fatalf("%d channels: warmed conversion allocated %g objects",
+				channels,
+				allocs)
+		}
+	}
+}
+
 func TestBufferConversions(t *testing.T) {
 	for _, channels := range []int{1, 2, 4} {
 		mix := mixing.Mixer{

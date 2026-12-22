@@ -192,7 +192,15 @@ func TestWorkerQueue(t *testing.T) {
 				return err
 			}
 
-			(<-queue.outBufs).Release()
+			buffer := <-queue.outBufs
+			row := buffer.Row
+			buffer.Release()
+			if (row.RowText == nil) != offline || row.Tick != 0 || row.Orders != engine.GetNumOrders() {
+				t.Fatalf("offline=%t: unexpected row metadata %+v",
+					offline,
+					row)
+			}
+
 			if out.Workers == nil || (reads > before) == offline {
 				t.Fatalf("offline=%t: pool=%t, queue reads=%d",
 					offline,

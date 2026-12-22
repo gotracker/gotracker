@@ -332,6 +332,7 @@ playlistLoop:
 		}
 
 		us.CubicInterpolation = renderSettings.CubicInterpolation
+		us.SkipRowText = p.offline
 		us.Transport.QueuedFrames = p.queued.Load
 		if p.configure != nil {
 			if err := p.configure(&us, songData); err != nil {

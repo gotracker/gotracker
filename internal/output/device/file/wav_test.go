@@ -3,6 +3,7 @@ package file
 import (
 	"bytes"
 	"encoding/binary"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -44,18 +45,27 @@ func TestWAVUnsignedMono(t *testing.T) {
 	}
 }
 
-func TestWAVRejectsUnsupportedDepthBeforeOpening(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "existing.wav")
+func testInvalidFileSettings(t *testing.T, factory FileFactory, extra ...deviceCommon.Settings) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "existing")
 	if err := os.WriteFile(path, []byte("existing"), 0600); err != nil {
 		t.Fatal(err)
 	}
 
-	for _, bits := range []int{0, 12, 24, 32} {
-		device, err := newFileWavDevice(deviceCommon.Settings{Filepath: path, Channels: 2, SamplesPerSecond: 44100, BitsPerSample: bits})
+	invalid := []deviceCommon.Settings{
+		{Channels: 0, SamplesPerSecond: 44100, BitsPerSample: 16},
+		{Channels: 3, SamplesPerSecond: 44100, BitsPerSample: 16},
+		{Channels: 2, SamplesPerSecond: 0, BitsPerSample: 16},
+		{Channels: 2, SamplesPerSecond: -1, BitsPerSample: 16},
+	}
+
+	for _, settings := range append(invalid, extra...) {
+		settings.Filepath = path
+		device, err := factory(settings)
 		if err == nil {
 			_ = device.Close()
-			t.Fatalf("accepted %d-bit WAV",
-				bits)
+			t.Fatalf("accepted invalid settings: %+v",
+				settings)
 		}
 	}
 
@@ -63,6 +73,77 @@ func TestWAVRejectsUnsupportedDepthBeforeOpening(t *testing.T) {
 		t.Fatalf("destination changed: %q, %v",
 			data,
 			err)
+	}
+}
+
+func TestWAVRejectsInvalidSettingsBeforeOpening(t *testing.T) {
+	invalid := []deviceCommon.Settings{
+		{
+			Channels:         4,
+			SamplesPerSecond: math.MaxInt32,
+			BitsPerSample:    16,
+		},
+	}
+
+	for _, bits := range []int{0, 12, 24, 32} {
+		invalid = append(invalid, deviceCommon.Settings{
+			Channels:         2,
+			SamplesPerSecond: 44100,
+			BitsPerSample:    bits,
+		})
+	}
+
+	testInvalidFileSettings(t, newFileWavDevice, invalid...)
+}
+
+func TestWAVSizeLimit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "limit.wav")
+	device, err := newFileWavDevice(deviceCommon.Settings{
+		Filepath:         path,
+		Channels:         1,
+		SamplesPerSecond: 8000,
+		BitsPerSample:    8,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wav := device.(*fileWav)
+	wav.sz = math.MaxUint32 - 38
+	free := deviceCommon.NewBuffers(2)
+	queue := make(chan *deviceCommon.Buffer, 2)
+	for range 2 {
+		buffer := <-free
+		buffer.Premix(&output.PremixData{
+			SamplesLen:  1,
+			MixerVolume: 1,
+			Userdata:    &render.RowRender{},
+		})
+		queue <- buffer
+	}
+
+	close(queue)
+	written := 0
+	err = wav.Play(queue, func(deviceCommon.Row) { written++ })
+	if closeErr := wav.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+
+	data, readErr := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("play returned unexpected error: %v",
+			err)
+	}
+
+	if readErr != nil {
+		t.Fatalf("read returned unexpected error: %v",
+			readErr)
+	}
+	if written != 1 || len(free) != 2 || len(data) != 45 || binary.LittleEndian.Uint32(data[4:]) != math.MaxUint32-1 {
+		t.Fatalf("callbacks %d, buffers %d, data %x",
+			written,
+			len(free),
+			data)
 	}
 }
 

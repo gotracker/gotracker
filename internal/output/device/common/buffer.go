@@ -11,12 +11,6 @@ import (
 	"github.com/gotracker/playback/player/render"
 )
 
-type Row struct {
-	render.RowRender
-	Song   int
-	Orders int
-}
-
 type Buffer struct {
 	queued     *atomic.Int64
 	Row        Row
@@ -80,9 +74,8 @@ func (buf *Buffer) PCM(channels int, format sampling.Format) []byte {
 		return buf.pcm
 	}
 
-	if len(buf.frames) != 0 && format == sampling.Format16BitLESigned {
-		bus := mixing.StereoMixer{Frames: buf.frames}
-		buf.pcm = bus.AppendPCM16LE(slices.Grow(buf.pcm, buf.SamplesLen*4))
+	if len(buf.frames) != 0 && channels == 2 && format == sampling.Format16BitLESigned {
+		buf.pcm = mixing.StereoPCM16LE{}.MixTo(slices.Grow(buf.pcm, buf.SamplesLen*4), buf.frames)
 		return buf.pcm
 	}
 
@@ -93,16 +86,9 @@ func (buf *Buffer) PCM(channels int, format sampling.Format) []byte {
 
 	if len(buf.frames) == 0 {
 		buf.pcm = buf.mixed.AppendPCM(buf.pcm, channels, buf.gain, buf.formatter)
-		return buf.pcm
-	}
-
-	stride := buf.formatter.Size()
-	size := buf.SamplesLen * 2 * stride
-	buf.pcm = slices.Grow(buf.pcm, size)[:size]
-	for idx, pair := range buf.frames {
-		for lane, value := range pair {
-			_ = buf.formatter.WriteAt(buf.pcm, int64((2*idx+lane)*stride), value)
-		}
+	} else {
+		out := mixing.StereoPCMOutput{Channels: channels, Formatter: buf.formatter}
+		buf.pcm = out.MixTo(buf.pcm, buf.frames)
 	}
 
 	return buf.pcm
@@ -115,13 +101,8 @@ func (buf *Buffer) Ints(channels, bits int) [][]int32 {
 	}
 
 	if len(buf.frames) == 0 {
-		buf.mixed.WriteInts(buf.ints, bits, buf.gain)
-	} else {
-		for idx, pair := range buf.frames {
-			buf.ints[0][idx] = pair[0].ToIntSample(bits)
-			buf.ints[1][idx] = pair[1].ToIntSample(bits)
-		}
+		return mixing.IntOutput{BitsPerSample: bits, Gain: buf.gain}.MixTo(buf.ints, buf.mixed)
 	}
 
-	return buf.ints
+	return mixing.StereoIntOutput{BitsPerSample: bits}.MixTo(buf.ints, buf.frames)
 }

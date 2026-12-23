@@ -43,11 +43,13 @@ func (device *mappedDevice) SetTransport(pos plugin.Transport) {
 }
 
 func (device *mappedDevice) Process(input, output []mixing.StereoFrame, ctx plugin.Context) {
-	device.Processor.Process(input, output, ctx)
-
-	if device.audio != nil {
-		device.audio.process(input, output, ctx.Rate)
+	if device.audio == nil {
+		device.Processor.Process(input, output, ctx)
+		return
 	}
+
+	device.Processor.Process(input, nil, ctx)
+	device.audio.process(input, output, ctx.Rate)
 }
 
 func (device *mappedDevice) PendingFrames() int {

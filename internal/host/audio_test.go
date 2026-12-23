@@ -110,16 +110,26 @@ func TestCaptureClock(t *testing.T) {
 
 func TestInsertInPlace(t *testing.T) {
 	loop := &loopback{}
-	stream, err := openAudio(loop, AudioRoute{Send: "insert", Return: "loop"}, 48000, nil)
+	session := Session{
+		Rate:  48000,
+		Audio: loop,
+		Profile: Profile{
+			Strict: true,
+			Slots:  map[uint32]string{1: "insert"},
+			Routes: map[string]Route{"insert": {Approved: true, Audio: &AudioRoute{Send: "send", Return: "loop"}}},
+		},
+	}
+
+	processor, _, err := session.OpenSlot(1, nil, &filter.SlotMix{})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	defer stream.close()
+	defer processor.(io.Closer).Close()
 
 	sample := mixing.StereoFrame{.25, -.5}
 	block := []mixing.StereoFrame{sample}
-	stream.process(block, block, 48000)
+	processor.Process(block, block, plugin.Context{Rate: session.Rate})
 	if sent := loop.stream.Render(); sent != sample || block[0] != (mixing.StereoFrame{}) {
 		t.Fatalf("sent %v, returned %v",
 			sent,
@@ -127,8 +137,8 @@ func TestInsertInPlace(t *testing.T) {
 	}
 
 	block[0] = sample
-	stream.process(block, block, 0)
-	if block[0] != (mixing.StereoFrame{}) || stream.send.size() != 0 {
+	processor.Process(block, block, plugin.Context{})
+	if block[0] != (mixing.StereoFrame{}) || loop.stream.send.size() != 0 {
 		t.Fatal("invalid rate left audio in the output or send queue")
 	}
 }

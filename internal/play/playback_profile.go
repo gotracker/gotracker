@@ -183,15 +183,19 @@ func playbackProfiles(includeUnlisted bool) []PlaybackProfile {
 
 	cubic := base
 	cubic.Interpolation.Set(sampling.Cubic)
+	cubic.Explicit.Interpolation = true
 
 	sinc := base
 	sinc.Interpolation.Set(sampling.SINC8LP)
+	sinc.Explicit.Interpolation = true
 
 	fixed := base
 	fixed.Interpolation.Set(sampling.SINC8)
+	fixed.Explicit.Interpolation = true
 
 	headphones := base
 	headphones.Mix, headphones.StereoSeparation = panning.SoftBalance, 35
+	headphones.Explicit.Mix = true
 
 	profiles := []PlaybackProfile{
 		base,

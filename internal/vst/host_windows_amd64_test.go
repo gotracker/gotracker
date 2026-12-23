@@ -125,12 +125,12 @@ func TestNativeInstrument(t *testing.T) {
 		SHA256: file.SHA256,
 		ID:     0x47544658,
 	}
-	processor, err := Open(approval, nil, &filter.SlotMix{}, 48000, false)
+	instrument, err := Open(approval, nil, &filter.SlotMix{}, 48000, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	adapter := processor.(*plugin.VST2)
+	adapter := instrument.(*processor)
 	defer adapter.Close()
 
 	if os.Getenv("GOTRACKER_TEST_EDITOR") == "1" {
@@ -160,6 +160,42 @@ func TestNativeInstrument(t *testing.T) {
 	if adapter.PendingFrames() != 0 {
 		t.Fatal("tail never drained")
 	}
+
+	for _, held := range []bool{true, false} {
+		adapter.SendMIDI([3]byte{0x90, 60, 100})
+		if held {
+			adapter.Process(block, block, plugin.Context{Rate: 48000})
+			if block[0][0] == 0 {
+				t.Fatal("note did not start before seek")
+			}
+		}
+
+		adapter.SetTransport(plugin.Transport{Transition: plugin.Seek, Playing: true, Rate: 48000, Tempo: 125})
+		clear(block)
+		adapter.Process(block, block, plugin.Context{Rate: 48000})
+		for _, frame := range block {
+			if frame != (mixing.StereoFrame{}) {
+				t.Errorf("note survived seek to silent row (held=%t): %v",
+					held,
+					frame)
+				break
+			}
+		}
+
+		adapter.SendMIDI([3]byte{0x80, 60, 0})
+		adapter.Process(block, block, plugin.Context{Rate: 48000})
+	}
+
+	adapter.SendMIDI([3]byte{0x90, 60, 100})
+	adapter.SetTransport(plugin.Transport{Transition: plugin.Pause, Rate: 48000})
+	destination := [3]byte{0x90, 65, 100}
+	adapter.SendMIDI(destination)
+	adapter.SetTransport(plugin.Transport{Transition: plugin.Seek, Playing: true, Rate: 48000, Tempo: 125})
+	sink := &eventSink{}
+	adapter.Process(block, block, plugin.Context{Rate: 48000, Target: sink})
+	if block[0][0] == 0 || len(sink.events) != 1 || sink.events[0].Short != destination {
+		t.Fatal("expected only the destination note after seek", block[0], sink.events)
+	}
 }
 
 func TestNativeShellAndProxy(t *testing.T) {
@@ -183,7 +219,7 @@ func TestNativeShellAndProxy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if child.(*plugin.VST2).SetEditor(true) {
+	if child.(*processor).SetEditor(true) {
 		t.Fatal("editorless child")
 	}
 
@@ -213,12 +249,12 @@ func TestNativeShellAndProxy(t *testing.T) {
 	}
 
 	saved.Data = []byte{'f', 'E', 'v', 'N', 0, 0, 0, 63}
-	processor, err := Open(approval, saved, &filter.SlotMix{}, 48000, false)
+	proxy, err := Open(approval, saved, &filter.SlotMix{}, 48000, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	adapter := processor.(*plugin.VST2)
+	adapter := proxy.(*processor)
 	adapter.SetTransport(plugin.Transport{
 		Tempo:   125,
 		Playing: true,

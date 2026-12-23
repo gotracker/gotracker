@@ -37,6 +37,7 @@ type endpoint struct {
 	jobs                           chan delivery
 	generation                     atomic.Uint64
 	dumpBudget                     atomic.Int64
+	lastDue                        time.Time
 	abort                          chan struct{}
 	abortOnce                      sync.Once
 	done                           chan struct{}
@@ -206,6 +207,10 @@ func (port *endpoint) enqueue(job delivery) error {
 
 	select {
 	case port.jobs <- job:
+		if count := len(job.batch); count > 0 && job.batch[count-1].when.After(port.lastDue) {
+			port.lastDue = job.batch[count-1].when
+		}
+
 		return nil
 	default:
 		port.dumpBudget.Add(-budget)
@@ -223,6 +228,7 @@ func (port *endpoint) SetTransport(position plugin.Transport) {
 
 	if position.Transition == plugin.Pause || position.Transition == plugin.Stop || position.Transition == plugin.Seek {
 		port.leader = clockLeader{}
+		port.lastDue = time.Time{}
 		port.generation.Add(1)
 		port.errorState = port.enqueue(delivery{})
 		for count := len(port.incoming); count > 0; count-- {
@@ -302,6 +308,7 @@ func (port *endpoint) Close() error {
 
 		timeout := 3 * time.Second
 		if port.end {
+			timeout += max(0, port.lastDue.Sub(port.now()))
 			timeout += time.Duration(port.dumpBudget.Load())
 		}
 

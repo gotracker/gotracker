@@ -82,6 +82,43 @@ func (sink *delayedOutput) writeCancelable(event plugin.MIDIEvent, abort <-chan 
 	return sink.recorder.Write(event)
 }
 
+func TestEndpointScheduledShutdown(t *testing.T) {
+	for _, finish := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			sink := &recorder{}
+			port := newEndpoint(sink)
+			port.latency = 5
+			port.SetTransport(plugin.Transport{Playing: true, Rate: 48000, Frames: 32})
+			start := time.Now()
+			event := short(0xc0, 7, 0)
+			if err := port.ProcessMIDI([]plugin.MIDIEvent{event}, 32, 48000, nil); err != nil {
+				t.Fatal(err)
+			}
+
+			if finish {
+				port.SetTransport(plugin.Transport{Transition: plugin.End})
+			}
+
+			if err := port.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			elapsed := time.Since(start)
+			if finish {
+				if elapsed != 5*time.Second || len(sink.events) == 0 || sink.events[0].Short != event.Short {
+					t.Fatalf("graceful close after %v: %v",
+						elapsed,
+						sink.events)
+				}
+			} else if elapsed != 0 || len(sink.events) != 0 {
+				t.Fatalf("cancel after %v: %v",
+					elapsed,
+					sink.events)
+			}
+		})
+	}
+}
+
 func TestEndpointDrainSysEx(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		sink := &delayedOutput{started: make(chan struct{}), resume: make(chan struct{})}

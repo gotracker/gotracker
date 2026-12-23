@@ -44,8 +44,8 @@ func TestProbeCommand(t *testing.T) {
 		t.Fatal(err, string(data))
 	}
 
-	if data, err := run("--allow-execution", broken); err == nil {
-		t.Fatal(string(data))
+	if data, err := run("--allow-execution", broken); err == nil || !bytes.Contains(data, []byte("invalid VST2 effect")) {
+		t.Fatal(err, string(data))
 	}
 
 	if data, err := run("--allow-execution", "--timeout=1ns", path); err == nil {

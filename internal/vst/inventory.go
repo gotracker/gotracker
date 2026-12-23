@@ -189,8 +189,17 @@ func Probe(ctx context.Context, path string) (Metadata, error) {
 	cmd := exec.CommandContext(ctx, exe, "plugins", "probe-worker", candidate.Path, candidate.SHA256, "--allow-execution")
 	cmd.WaitDelay = time.Second
 	var data probeOutput
+	var diagnostics probeDiagnostics
 	cmd.Stdout = &data
+	cmd.Stderr = &diagnostics
 	if err := errors.Join(cmd.Run(), ctx.Err()); err != nil {
+		detail, _, _ := strings.Cut(string(diagnostics), "\nUsage:")
+		if detail = strings.TrimSpace(detail); detail != "" {
+			return Metadata{}, fmt.Errorf("plugin probe failed: %w: %s",
+				err,
+				strings.TrimPrefix(detail, "Error: "))
+		}
+
 		return Metadata{}, fmt.Errorf("plugin probe failed: %w",
 			err)
 	}

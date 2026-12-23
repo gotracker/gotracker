@@ -63,5 +63,5 @@ func Open(approval Approval, saved *filter.SavedPlugin, mix *filter.SlotMix, rat
 		return nil, errors.Join(errors.New("VST2 initialization or state restoration failed"), host.err)
 	}
 
-	return adapter, nil
+	return &processor{VST2: adapter}, nil
 }

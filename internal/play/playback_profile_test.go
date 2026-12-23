@@ -135,6 +135,38 @@ func TestPlaybackProfileSettings(t *testing.T) {
 	}
 }
 
+func TestStudioProfileTargets(t *testing.T) {
+	for name, mode := range map[string]sampling.Mode{"cubic": sampling.Cubic, "sinc": sampling.SINC8LP, "sinc8": sampling.SINC8} {
+		profile, err := LookupProfile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := profile.SelectCards("gus"); err != nil {
+			t.Fatal(err)
+		}
+
+		if got := profile.Settings(); !got.Platform.IsGUS() || got.Resampler.Mode() != mode || !got.Resampler.OverridesMetadata() {
+			t.Fatalf("%s on GUS: got interpolation %v, want %v",
+				name,
+				got.Resampler.Mode(),
+				mode)
+		}
+	}
+
+	profile, err := LookupProfile("headphones")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	profile.SelectPlayer(settings.PlayerFT210)
+	if got := profile.Settings(); got.Player != settings.PlayerFT210 || got.MixProfile != panning.SoftBalance || profile.StereoSeparation != 35 {
+		t.Fatal("FT2 replaced headphones mix",
+			got.MixProfile,
+			profile.StereoSeparation)
+	}
+}
+
 func TestSongBeforeProfile(t *testing.T) {
 	var us settings.UserSettings
 	for _, name := range []string{"default", "headphones", "it214"} {

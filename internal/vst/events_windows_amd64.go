@@ -26,9 +26,20 @@ type sysexEvent struct {
 	Reserved, Data, Padding uintptr
 }
 
-func (host *instance) deliver(frames int, pin *runtime.Pinner) {
-	list := make([]uintptr, 2, len(host.events)+2)
-	for _, event := range host.events {
+func (host *instance) releaseNotes(frames int, pin *runtime.Pinner) {
+	events := make([]plugin.MIDIEvent, 0, 16*3)
+	for channel := range byte(16) {
+		for _, control := range []byte{64, 123, 120} {
+			events = append(events, plugin.MIDIEvent{Short: [3]byte{0xb0 | channel, control, 0}})
+		}
+	}
+
+	host.deliver(events, frames, pin)
+}
+
+func (host *instance) deliver(events []plugin.MIDIEvent, frames int, pin *runtime.Pinner) {
+	list := make([]uintptr, 2, len(events)+2)
+	for _, event := range events {
 		if event.Offset < 0 || event.Offset >= frames {
 			continue
 		}

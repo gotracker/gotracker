@@ -28,6 +28,7 @@ type instance struct {
 	info                       plugin.VST2Info
 	rate, block, tail, pending int
 	active, offline            bool
+	releaseOnSeek              bool
 	clock                      timeInfo
 	pin                        runtime.Pinner
 	send                       func(plugin.MIDIEvent)
@@ -262,6 +263,13 @@ func (host *instance) SetTransport(pos plugin.Transport) {
 	}
 
 	host.clock = clock
+	if pos.Transition == plugin.Seek {
+		clear(host.events)
+		host.events = host.events[:0]
+		host.pending = 0
+		host.releaseOnSeek = true
+	}
+
 	if !pos.Playing {
 		host.suspend()
 	}
@@ -345,16 +353,21 @@ func (host *instance) ProcessMIDI(inputs, outputs [][]float32, frames, rate int,
 		}
 	}
 
+	var pin runtime.Pinner
+	defer pin.Unpin()
+
+	if host.releaseOnSeek {
+		host.releaseNotes(frames, &pin)
+		host.releaseOnSeek = false
+	}
+
 	host.send = send
 	defer func() {
 		host.send = nil
 	}()
 
-	var pin runtime.Pinner
-	defer pin.Unpin()
-
 	if len(host.events) > 0 {
-		host.deliver(frames, &pin)
+		host.deliver(host.events, frames, &pin)
 		clear(host.events)
 		host.events = host.events[:0]
 		host.pending = host.tail

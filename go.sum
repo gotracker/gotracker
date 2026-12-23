@@ -23,8 +23,8 @@ github.com/heucuva/go-directsound v1.0.1 h1:KmqWNt3ONiXnwUWdMMkidDe5szHCSQbMhnjo
 github.com/heucuva/go-directsound v1.0.1/go.mod h1:0W1ZJ20qdEh4a6SLGkcw7OXI7cXQc53DDsk+xHAVRiw=
 github.com/heucuva/go-win32 v1.0.1 h1:4v+y2cOTXDfSznYKen4wVNqjgbopsLaI24OoeoC0ZhY=
 github.com/heucuva/go-win32 v1.0.1/go.mod h1:Wc7+58hEgkWmn+sQSZLqkiQVKQ+mijJKI5yWnKBEa7s=
-github.com/heucuva/go-winmm v1.0.1 h1:UtFTpdfpLkDPwQ+V59JQ6Nh7RfX+zNxzUOgEHByxZvo=
-github.com/heucuva/go-winmm v1.0.1/go.mod h1:aKtUYw1P2q5I8qb0tlTcv/NmF9o7tk2GcTvgZnRAznY=
+github.com/heucuva/go-winmm v1.1.0 h1:Ouy4Yeg35Svgfxnrqt6Uc2j0MbDSA+9CSrMsN1P0p/w=
+github.com/heucuva/go-winmm v1.1.0/go.mod h1:n3YRXFwg5vHBx+I1kbpLT9UhqoYXZC3f2QTT9uEc3fQ=
 github.com/heucuva/optional v0.0.1 h1:tLbVBMQBKzQVfe43bHQFSxjhTzYcRK8frnTBG6FLksM=
 github.com/heucuva/optional v0.0.1/go.mod h1:2AtE/X9279wzrHLkCNvKl0xP7AiEIj3RijGKwbO8R3M=
 github.com/hypebeast/go-osc v0.0.0-20220308234300-cec5a8a1e5f5 h1:fqwINudmUrvGCuw+e3tedZ2UJ0hklSw6t8UPomctKyQ=
@@ -43,8 +43,8 @@ github.com/mattn/go-isatty v0.0.8/go.mod h1:Iq45c/XA43vh69/j3iqttzPXn0bhXyGjM0Hd
 github.com/mattn/go-isatty v0.0.11 h1:FxPOTFNqGkuDUGi3H/qkUbQO4ZiBa2brKq5r0l8TGeM=
 github.com/mattn/go-isatty v0.0.11/go.mod h1:PhnuNfih5lzO57/f3n+odYbM4JtupLOxQOAqxQCu2WE=
 github.com/mattn/go-runewidth v0.0.4/go.mod h1:LwmH8dsx7+W8Uxz3IHJYH5QSwggIsqBzpuz5H//U1FU=
-github.com/mattn/go-runewidth v0.0.33 h1:BoxdQzNnvDw9D2HeR+cOAY/d+SsyN7kVARRr/D40ftM=
-github.com/mattn/go-runewidth v0.0.33/go.mod h1:3qAiGCV4Koz/yuveO58qUefmUTRm8r0IGEXZ9jeHp/8=
+github.com/mattn/go-runewidth v0.0.34 h1:/ycPEArDBhLjLY+ftw9LkAbJXvsBNDvDxKDDDHE6mOk=
+github.com/mattn/go-runewidth v0.0.34/go.mod h1:3qAiGCV4Koz/yuveO58qUefmUTRm8r0IGEXZ9jeHp/8=
 github.com/mewkiz/flac v1.0.14 h1:hyRGAM8NCKznoPmIi9zz2jyO+nfmxY2ErqBnHZ+gxh4=
 github.com/mewkiz/flac v1.0.14/go.mod h1:HfPYDA+oxjyuqMu2V+cyKcxF51KM6incpw5eZXmfA6k=
 github.com/mewkiz/pkg v0.0.0-20261125230257-7bcffafe131e h1:GmpX3eNZMwtwkGla3/hkNJnxSRslzhbdQLV5jdOxj4Y=

@@ -165,15 +165,7 @@ func (session *Session) Ready(control machine.TransportControl, now time.Time) (
 	}
 
 	for _, stream := range session.returns {
-		if failure := stream.failed.Load(); failure != nil {
-			if session.Profile.Strict {
-				return false, *failure
-			}
-
-			continue
-		}
-
-		if !stream.ready && stream.position.Rate == 0 && stream.capture.size() < max(2, stream.config.Buffer) {
+		if stream.failed.Load() == nil && !stream.ready && stream.position.Rate == 0 && stream.capture.size() < max(2, stream.config.Buffer) {
 			if session.warmup.IsZero() {
 				session.warmup = now.Add(2 * time.Second)
 			}
@@ -182,17 +174,12 @@ func (session *Session) Ready(control machine.TransportControl, now time.Time) (
 				return false, nil
 			}
 
-			err := fmt.Errorf("no capture from %q during pre-roll",
-				stream.config.Return)
-			stream.Fail(err)
+			stream.Fail(fmt.Errorf("no capture from %q during pre-roll",
+				stream.config.Return))
+		}
 
-			if session.Profile.Strict {
-				return false, err
-			}
-
-			if session.Report != nil {
-				session.Report(err.Error())
-			}
+		if err := stream.captureError(); err != nil {
+			return false, err
 		}
 	}
 
@@ -415,6 +402,7 @@ func (session *Session) completeLive(device *mappedDevice, route Route) (plugin.
 	}
 
 	if device.audio != nil {
+		device.audio.bypassOnFailure = !session.Profile.Strict
 		session.returns = append(session.returns, device.audio)
 	}
 

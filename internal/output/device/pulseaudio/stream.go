@@ -15,13 +15,17 @@ import (
 type stream struct {
 	proto.Client
 	conn      net.Conn
+	playback  *Client
+	submitted atomic.Int64
+	consumed  int64
 	requested atomic.Int64
 	ready     chan struct{}
 	done      chan struct{}
 	stop      sync.Once
 }
 
-func (out *stream) start(pa *Client, rate int, format byte) error {
+func (out *stream) start(rate int, format byte) error {
+	pa := out.playback
 	target := uint32(rate / 10 * pa.frameBytes)
 	volumes := make(proto.ChannelVolumes, len(pa.chmap))
 	for channel := range volumes {
@@ -66,20 +70,26 @@ func (out *stream) start(pa *Client, rate int, format byte) error {
 	}
 
 	pa.primed = len(buffer) / pa.frameBytes
-	pa.submitted = int64(len(buffer))
+	out.submitted.Store(int64(len(buffer)))
 	if err := out.Request(&proto.CorkPlaybackStream{StreamIndex: pa.index}, nil); err != nil {
 		return fmt.Errorf("start playback stream: %w",
 			err)
 	}
 
-	go out.run(pa, buffer)
+	go out.run(buffer)
 	return nil
 }
 
 func (out *stream) notify(event any) {
 	switch event := event.(type) {
 	case *proto.Request:
-		out.requested.Add(int64(event.Length))
+		credit := int64(event.Length)
+		out.consumed = min(out.submitted.Load(), out.consumed+credit)
+		if queue := out.playback.queue.Load(); queue != nil {
+			queue.Advance(out.consumed / int64(out.playback.frameBytes))
+		}
+
+		out.requested.Add(credit)
 		select {
 		case out.ready <- struct{}{}:
 		default:
@@ -90,7 +100,8 @@ func (out *stream) notify(event any) {
 	}
 }
 
-func (out *stream) run(pa *Client, buffer []byte) {
+func (out *stream) run(buffer []byte) {
+	pa := out.playback
 	for {
 		select {
 		case <-out.done:
@@ -110,6 +121,7 @@ func (out *stream) run(pa *Client, buffer []byte) {
 				return
 			}
 
+			out.submitted.Add(int64(count))
 			pending += out.requested.Swap(0) - int64(count)
 		}
 	}

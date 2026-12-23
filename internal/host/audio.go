@@ -115,6 +115,7 @@ type audioReturn struct {
 	ready                   bool
 	missing, pending        int
 	underruns               int64
+	bypassOnFailure         bool
 	reported                bool
 	report                  func(string)
 }
@@ -179,8 +180,8 @@ func interpolate(left, right mixing.StereoFrame, fraction float64) mixing.Stereo
 }
 
 func (stream *audioReturn) process(input, output []mixing.StereoFrame, rate int) {
-	clear(output)
 	if rate <= 0 || stream.failed.Load() != nil {
+		clear(output)
 		stream.pending = 0
 		return
 	}
@@ -207,6 +208,7 @@ func (stream *audioReturn) process(input, output []mixing.StereoFrame, rate int)
 		}
 	}
 
+	clear(output)
 	if stream.position.Playing && !stream.position.Draining {
 		stream.pending = config.Tail + stream.latency()
 	} else {
@@ -273,11 +275,27 @@ func (stream *audioReturn) latency() int {
 	return stream.delay
 }
 
+func (stream *audioReturn) captureError() error {
+	failure := stream.failed.Load()
+	if failure == nil {
+		return nil
+	}
+
+	if !stream.bypassOnFailure {
+		return *failure
+	}
+
+	if !stream.reported && stream.report != nil {
+		stream.reported = true
+		stream.report((*failure).Error())
+	}
+
+	return nil
+}
+
 func (stream *audioReturn) close() error {
 	err := stream.device.Close()
-	if failure := stream.failed.Load(); failure != nil {
-		err = errors.Join(err, *failure)
-	}
+	err = errors.Join(err, stream.captureError())
 
 	if stream.report != nil && (stream.dropped.Load() > 0 || stream.underruns > 0) {
 		stream.report(fmt.Sprintf("%s: %d dropped frames, %d underruns",

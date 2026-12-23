@@ -71,7 +71,7 @@ func dialServer(network, address string, timeout time.Duration) (net.Conn, error
 	}
 }
 
-func connect(appName string) (*stream, error) {
+func connect(appName string, pa *Client) (*stream, error) {
 	hostname, err := os.Hostname()
 	if err != nil {
 		return nil, err
@@ -112,7 +112,7 @@ func connect(appName string) (*stream, error) {
 			continue
 		}
 
-		out := &stream{conn: conn, ready: make(chan struct{}, 1), done: make(chan struct{})}
+		out := &stream{conn: conn, playback: pa, ready: make(chan struct{}, 1), done: make(chan struct{})}
 		out.Callback = out.notify
 		if err := handshake(&out.Client, out, appName, cookie); err != nil {
 			out.Close()

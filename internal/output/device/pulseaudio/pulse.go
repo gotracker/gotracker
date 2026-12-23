@@ -28,7 +28,6 @@ type Client struct {
 	done               <-chan struct{}
 	r                  bytes.Buffer
 	frameBytes, primed int
-	submitted          int64
 	queue              atomic.Pointer[common.FrameQueue]
 }
 
@@ -72,7 +71,7 @@ func New(appName string, sampleRate int, channels int, bitsPerSample int) (*Clie
 			bitsPerSample)
 	}
 
-	out, err := connect(appName)
+	out, err := connect(appName, &pa)
 	if err != nil {
 		return nil, fmt.Errorf("PulseAudio: connect to server: %w",
 			err)
@@ -82,7 +81,7 @@ func New(appName string, sampleRate int, channels int, bitsPerSample int) (*Clie
 	pa.done = out.done
 	pa.ch = make(chan []byte)
 	pa.copied = make(chan struct{})
-	if err := out.start(&pa, sampleRate, format); err != nil {
+	if err := out.start(sampleRate, format); err != nil {
 		out.Close()
 		return nil, fmt.Errorf("PulseAudio: %w",
 			err)
@@ -149,11 +148,6 @@ func (pa *Client) Drain(ctx context.Context) error {
 }
 
 func (pa *Client) Read(p []byte) (int, error) {
-	if queue := pa.queue.Load(); queue != nil {
-		buffered := max(0, pa.primed*pa.frameBytes-len(p))
-		queue.Advance((pa.submitted - int64(buffered)) / int64(pa.frameBytes))
-	}
-
 	for pa.r.Len() == 0 {
 		select {
 		case <-pa.done:
@@ -171,9 +165,7 @@ func (pa *Client) Read(p []byte) (int, error) {
 		}
 	}
 
-	count, err := pa.r.Read(p)
-	pa.submitted += int64(count)
-	return count, err
+	return pa.r.Read(p)
 }
 
 func (pa *Client) Close() error {

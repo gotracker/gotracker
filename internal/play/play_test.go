@@ -479,12 +479,15 @@ func TestRenderWorkers(t *testing.T) {
 type capturePort struct {
 	opened, closed int
 	stop, done     chan struct{}
+	stream         *host.Stream
+	closeErr       error
 }
 
 func (*capturePort) ListAudio(bool) ([]string, error) { return []string{"loop"}, nil }
 
 func (port *capturePort) OpenAudio(route host.AudioRoute, stream *host.Stream) (io.Closer, error) {
 	port.opened++
+	port.stream = stream
 	port.stop, port.done = make(chan struct{}), make(chan struct{})
 	fill := func(count int) {
 		for range count {
@@ -513,7 +516,57 @@ func (port *capturePort) Close() error {
 	close(port.stop)
 	<-port.done
 	port.closed++
-	return nil
+	return port.closeErr
+}
+
+func TestPlaylistCaptureFailure(t *testing.T) {
+	previous := host.SystemAudio
+	defer func() { host.SystemAudio = previous }()
+	captureErr := errors.New("capture disconnected")
+	for _, test := range []struct {
+		name     string
+		strict   bool
+		closeErr error
+		wantErr  error
+		songs    int
+	}{
+		{"bypass", false, nil, nil, 2},
+		{"cleanup", false, io.ErrClosedPipe, io.ErrClosedPipe, 1},
+		{"strict", true, nil, captureErr, 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			port := &capturePort{closeErr: test.closeErr}
+			host.SystemAudio = port
+			queue := newRenderer(t.Context(), 1)
+			queue.profile = &host.Profile{
+				Strict: test.strict,
+				Slots:  map[uint32]string{1: "synth"},
+				Routes: map[string]host.Route{"synth": {Approved: true, Audio: &host.AudioRoute{Return: "loop", Master: true}}},
+			}
+
+			var diagnostics bytes.Buffer
+			queue.report = func(message string) { diagnostics.WriteString(message) }
+			list := playlist.New()
+			list.Add(playlist.Song{Filepath: "../../test/ode_to_protracker.mod"})
+			list.Add(playlist.Song{Filepath: "../../test/Tremor.xm"})
+			cfg := &deviceCommon.Settings{Channels: 2, SamplesPerSecond: 48000}
+			err := queue.renderSongs(list, nil, &Settings{RenderWorkers: 1}, cfg, func(machine.MachineTicker, *deviceCommon.Settings, *sampler.Sampler, time.Duration, tracing.Tracer) error {
+				if queue.song == 1 {
+					port.stream.Fail(captureErr)
+				}
+
+				_, err := queue.session.Ready(nil, time.Now())
+				return err
+			})
+			if !errors.Is(err, test.wantErr) || errors.Is(err, captureErr) != test.strict || port.opened != test.songs || port.closed != test.songs {
+				t.Fatal(err, port.opened, port.closed)
+			}
+
+			if !test.strict && bytes.Count(diagnostics.Bytes(), []byte(captureErr.Error())) != 1 {
+				t.Fatal(diagnostics.String())
+			}
+		})
+	}
 }
 
 func TestLiveFileCapture(t *testing.T) {

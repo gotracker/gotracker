@@ -108,6 +108,31 @@ func TestCaptureClock(t *testing.T) {
 	}
 }
 
+func TestInsertInPlace(t *testing.T) {
+	loop := &loopback{}
+	stream, err := openAudio(loop, AudioRoute{Send: "insert", Return: "loop"}, 48000, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer stream.close()
+
+	sample := mixing.StereoFrame{.25, -.5}
+	block := []mixing.StereoFrame{sample}
+	stream.process(block, block, 48000)
+	if sent := loop.stream.Render(); sent != sample || block[0] != (mixing.StereoFrame{}) {
+		t.Fatalf("sent %v, returned %v",
+			sent,
+			block[0])
+	}
+
+	block[0] = sample
+	stream.process(block, block, 0)
+	if block[0] != (mixing.StereoFrame{}) || stream.send.size() != 0 {
+		t.Fatal("invalid rate left audio in the output or send queue")
+	}
+}
+
 func TestReturnImpulse(t *testing.T) {
 	const buffer, trip = 64, 13
 	for _, size := range []int{1, 8, 23, 48} {

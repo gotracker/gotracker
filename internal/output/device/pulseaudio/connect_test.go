@@ -116,13 +116,14 @@ func TestStreamRefillsAndDisconnect(t *testing.T) {
 		conn, server := net.Pipe()
 		defer server.Close()
 		out := &stream{conn: conn, ready: make(chan struct{}, 1), done: make(chan struct{})}
+		client := Client{pc: out, index: 3, done: out.done, ch: make(chan []byte), copied: make(chan struct{})}
+		out.playback = &client
 		out.Callback = out.notify
 		out.Open(out)
-		client := Client{pc: out, index: 3, done: out.done, ch: make(chan []byte), copied: make(chan struct{})}
 		defer client.Close()
 		out.notify(&proto.Request{StreamIndex: client.index, Length: 4})
 		out.notify(&proto.Request{StreamIndex: client.index, Length: 8})
-		go out.run(&client, make([]byte, 16))
+		go out.run(make([]byte, 16))
 		if err := client.Output(t.Context(), []byte("abcdefghijkl")); err != nil {
 			t.Fatal(err)
 		}

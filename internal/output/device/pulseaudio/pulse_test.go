@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -95,74 +96,73 @@ func (server *testServer) Request(req proto.RequestArgs, _ proto.Reply) error {
 
 func TestPlaybackRefills(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		server := &testServer{reply: make(chan error)}
+		conn, server := net.Pipe()
+		defer server.Close()
+		out := &stream{conn: conn, ready: make(chan struct{}, 1), done: make(chan struct{})}
 		client := Client{
-			pc:         server,
+			pc:         out,
+			done:       out.done,
 			ch:         make(chan []byte),
 			copied:     make(chan struct{}),
 			frameBytes: 4,
 			primed:     4,
 		}
 
+		out.playback = &client
+		out.submitted.Store(16)
+		out.Open(out)
 		defer client.Close()
-		client.r.Write(make([]byte, 16))
-		var block [16]byte
-		if count, err := client.Read(block[:]); err != nil || count != 16 || block != [16]byte{} {
-			t.Fatal("bad startup silence", count, err, block)
-		}
-
 		var queue common.FrameQueue
 		client.TrackPlayback(&queue)
 		var queued atomic.Int64
-		free := common.NewBuffers(1)
-		buf := <-free
-		buf.SamplesLen = 6
-		buf.Track(&queued)
-		queue.Append(buf.Transfer(), buf.SamplesLen)
-		pcm := []byte("abcdefghijklmnopqrstuvwx")
-		done := make(chan error, 1)
-		go func() { done <- client.Output(t.Context(), pcm) }()
-		if count, err := client.Read(block[:]); err != nil || count != 16 || !bytes.Equal(block[:], pcm[:16]) {
-			t.Fatal("bad first music block", count, err, block)
+		writeRow := func(pcm string) {
+			t.Helper()
+			frames := len(pcm) / client.frameBytes
+			queued.Add(int64(frames))
+			queue.Append(&queued, frames)
+			if err := client.Output(t.Context(), []byte(pcm)); err != nil {
+				t.Fatal(err)
+			}
 		}
 
-		if err := <-done; err != nil {
-			t.Fatal(err)
+		checkPacket := func(want string, frames int64) {
+			t.Helper()
+			got := string(readPacket(t, server, client.index))
+			synctest.Wait()
+			if got != want || queued.Load() != frames {
+				t.Fatalf("packet %q, queued %d; want %q, queued %d",
+					got,
+					queued.Load(),
+					want,
+					frames)
+			}
 		}
 
-		buf.Release()
-		clear(pcm)
-		if queued.Load() != 6 {
-			t.Fatal("copy retired music", queued.Load())
-		}
+		out.notify(&proto.Request{Length: 16})
+		out.notify(&proto.Request{Length: 8})
+		go out.run(make([]byte, 16))
+		writeRow("abcdefghijklmnopqrstuvwx")
+		checkPacket("abcdefghijklmnop", 6)
+		checkPacket("qrstuvwx", 6)
 
-		if count, err := client.Read(block[:]); err != nil || count != 8 || string(block[:8]) != "qrstuvwx" {
-			t.Fatal("bad split music block", count, err, block)
-		}
-
+		out.notify(&proto.Request{Length: 16})
+		synctest.Wait()
 		if queued.Load() != 2 {
-			t.Fatalf("after the server requested a four-frame refill: queued %d, want 2",
+			t.Fatalf("four-frame refill: queued %d, want 2",
 				queued.Load())
 		}
 
-		buf = <-free
-		buf.SamplesLen = 2
-		buf.Track(&queued)
-		queue.Append(buf.Transfer(), buf.SamplesLen)
-		go func() { done <- client.Output(t.Context(), []byte("12345678")) }()
-		if count, err := client.Read(block[8:]); err != nil || count != 8 || string(block[:]) != "qrstuvwx12345678" {
-			t.Fatal("bad refill across rows", count, err, block)
-		}
+		writeRow("12345678")
+		checkPacket("12345678", 4)
+		writeRow("ABCDEFGH")
+		checkPacket("ABCDEFGH", 6)
 
-		if err := <-done; err != nil {
-			t.Fatal(err)
-		}
-
-		buf.Release()
-		if queued.Load() != 4 {
-			t.Fatalf("continuing a short read retired audio twice: queued %d, want 4",
-				queued.Load())
-		}
+		out.notify(&proto.Request{Length: 24})
+		synctest.Wait()
+		out.notify(&proto.Request{Length: 8})
+		writeRow("abcdefghijklmnopqrstuvwx12345678")
+		checkPacket("abcdefghijklmnop", 8)
+		checkPacket("qrstuvwx12345678", 8)
 	})
 }
 

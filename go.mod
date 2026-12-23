@@ -10,7 +10,7 @@ require (
 	github.com/gotracker/goaudiofile v1.1.0
 	github.com/gotracker/playback v1.7.0
 	github.com/hashicorp/go-envparse v0.1.0
-	github.com/heucuva/go-directsound v1.0.1
+	github.com/heucuva/go-directsound v1.1.0
 	github.com/heucuva/go-win32 v1.0.1
 	github.com/heucuva/go-winmm v1.1.0
 	github.com/heucuva/optional v0.0.1

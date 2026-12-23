@@ -1,8 +1,10 @@
 package command
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/heucuva/optional"
 	"github.com/spf13/cobra"
@@ -77,7 +79,11 @@ var playCmd = &cobra.Command{
 			return err
 		}
 
-		pl := getPlaylist(args, cmd.Flags(), playFlags)
+		pl, err := getPlaylist(args, cmd.Flags(), playFlags)
+		if err != nil {
+			return err
+		}
+
 		playedAtLeastOne, err := playSongs(pl, profile, out)
 		if err != nil {
 			return err
@@ -91,11 +97,20 @@ var playCmd = &cobra.Command{
 	},
 }
 
-func getPlaylist(args []string, flags *pflag.FlagSet, options *config.Config[playFlagCfg]) *playlist.Playlist {
+func getPlaylist(args []string, flags *pflag.FlagSet, options *config.Config[playFlagCfg]) (*playlist.Playlist, error) {
 	cfg := options.Get()
 	var pl *playlist.Playlist
 	if len(args) == 1 {
-		pl, _ = getPlaylistFromYaml(args[0])
+		var err error
+		pl, err = getPlaylistFromYaml(args[0])
+		if err != nil {
+			switch strings.ToLower(filepath.Ext(args[0])) {
+			case ".yaml", ".yml":
+				return nil, fmt.Errorf("could not read playlist %q: %w",
+					args[0],
+					err)
+			}
+		}
 	}
 
 	if pl == nil {
@@ -134,7 +149,7 @@ func getPlaylist(args []string, flags *pflag.FlagSet, options *config.Config[pla
 
 	pl.SetLooping(cfg.LoopPlaylist)
 	pl.SetRandomized(cfg.Randomized)
-	return pl
+	return pl, nil
 }
 
 func getPlaylistFromYaml(fn string) (*playlist.Playlist, error) {

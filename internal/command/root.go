@@ -37,11 +37,20 @@ var rootCmd = &cobra.Command{
 	},
 }
 
-func Execute() {
-	args := os.Args[1:]
+func defaultToPlay(args []string) bool {
+	if len(args) == 0 || args[0] == cobra.ShellCompRequestCmd || args[0] == cobra.ShellCompNoDescRequestCmd {
+		return false
+	}
+
 	cmd, _, err := rootCmd.Find(args)
+	return err != nil || cmd == rootCmd
+}
+
+func Execute() {
+	rootCmd.InitDefaultCompletionCmd()
+	args := os.Args[1:]
 	cmdExec := rootCmd
-	if err != nil || (cmd == rootCmd && len(os.Args) > 1) {
+	if defaultToPlay(args) {
 		// assume play command if command argument not provided
 		cmdExec = playCmd
 		os.Args = append([]string{os.Args[0], "play"}, args...)

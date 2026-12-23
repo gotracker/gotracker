@@ -64,7 +64,8 @@ func newDSoundDevice(settings deviceCommon.Settings) (Device, error) {
 		return nil, errors.New("could not create directsound device")
 	}
 
-	lpdsbPrimary, wfx, err := ds.CreateSoundBufferPrimary(settings.Channels, settings.SamplesPerSecond, settings.BitsPerSample)
+	wfx := winmm.PCMFormat(settings.Channels, settings.SamplesPerSecond, settings.BitsPerSample)
+	lpdsbPrimary, err := ds.CreateSoundBufferPrimaryFormat(wfx)
 	if err != nil {
 		ds.Close()
 		return nil, err
@@ -124,7 +125,7 @@ func (p *playbackBuffer) write(pcm []byte, silence byte) (int, error) {
 
 // PlayWithCtx starts the wave output device playing
 func (d *dsoundDevice) PlayWithCtx(ctx context.Context, in <-chan *deviceCommon.Buffer) error {
-	if mixing.GetPanMixer(d.mix.Channels) == nil {
+	if mixing.SpeakerMask(d.mix.Channels) == 0 {
 		return errors.New("invalid pan mixer - check channel count")
 	}
 

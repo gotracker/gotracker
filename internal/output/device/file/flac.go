@@ -96,6 +96,10 @@ func (d *fileFlac) PlayWithCtx(ctx context.Context, in <-chan *deviceCommon.Buff
 		channels = frame.ChannelsLR
 	case 4:
 		channels = frame.ChannelsLRLsRs
+	case 6:
+		channels = frame.ChannelsLRCLfeLsRs
+	case 8:
+		channels = frame.ChannelsLRCLfeLsRsSlSr
 	}
 
 	subframes := make([]*frame.Subframe, d.mix.Channels)

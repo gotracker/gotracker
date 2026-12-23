@@ -6,6 +6,7 @@ package pulseaudio
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/jfreymuth/pulse"
@@ -33,16 +34,28 @@ type Client struct {
 	r      bytes.Buffer
 }
 
-func New(appName string, sampleRate int, channels int, bitsPerSample int) (*Client, error) {
-	pa := Client{}
-
+func speakerMap(channels int) proto.ChannelMap {
 	switch channels {
 	case 1:
-		pa.chmap = append(pa.chmap, proto.ChannelMono)
+		return proto.ChannelMap{proto.ChannelMono}
 	case 2:
-		pa.chmap = append(pa.chmap, proto.ChannelLeft, proto.ChannelRight)
+		return proto.ChannelMap{proto.ChannelLeft, proto.ChannelRight}
 	case 4:
-		pa.chmap = append(pa.chmap, proto.ChannelFrontLeft, proto.ChannelFrontRight, proto.ChannelRearLeft, proto.ChannelRearRight)
+		return proto.ChannelMap{proto.ChannelFrontLeft, proto.ChannelFrontRight, proto.ChannelRearLeft, proto.ChannelRearRight}
+	case 6, 8:
+		return proto.ChannelMap{
+			proto.ChannelFrontLeft, proto.ChannelFrontRight, proto.ChannelFrontCenter, proto.ChannelLFE,
+			proto.ChannelRearLeft, proto.ChannelRearRight, proto.ChannelLeftSide, proto.ChannelRightSide,
+		}[:channels]
+	}
+
+	return nil
+}
+
+func New(appName string, sampleRate int, channels int, bitsPerSample int) (*Client, error) {
+	pa := Client{chmap: speakerMap(channels)}
+	if pa.chmap == nil {
+		return nil, fmt.Errorf("unsupported PulseAudio channel count %d", channels)
 	}
 
 	var r pulse.Reader
@@ -57,6 +70,7 @@ func New(appName string, sampleRate int, channels int, bitsPerSample int) (*Clie
 	if err != nil {
 		return nil, err
 	}
+
 	pa.pc = c
 
 	pa.ch = make(chan []byte)

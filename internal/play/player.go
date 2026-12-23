@@ -331,7 +331,11 @@ func (p *Player) update(delta time.Duration) error {
 			start := time.Now()
 			if !p.draining {
 				if err := p.m.Advance(); err != nil {
-					if p.session == nil || !errors.Is(err, song.ErrStopSong) || p.s == nil || p.s.Stereo == nil || p.s.OnStereo == nil {
+					if p.session == nil || !errors.Is(err, song.ErrStopSong) || p.s == nil {
+						return err
+					}
+
+					if p.s.OnSpeakers == nil && (p.s.Stereo == nil || p.s.OnStereo == nil) {
 						return err
 					}
 
@@ -339,8 +343,30 @@ func (p *Player) update(delta time.Duration) error {
 				}
 			}
 
-			if p.draining {
-				if p.drained >= 60*p.s.SampleRate || !p.s.Stereo.Drain() {
+			if p.draining && p.drained >= 60*p.s.SampleRate {
+				return song.ErrStopSong
+			}
+
+			if p.draining && p.s.OnSpeakers != nil {
+				drainer, ok := p.m.(interface {
+					DrainSpeakers(*sampler.Sampler) (int, error)
+				})
+				if !ok {
+					return song.ErrStopSong
+				}
+
+				frames, err := drainer.DrainSpeakers(p.s)
+				if err != nil {
+					return err
+				}
+
+				if frames == 0 {
+					return song.ErrStopSong
+				}
+
+				p.drained += frames
+			} else if p.draining {
+				if !p.s.Stereo.Drain() {
 					return song.ErrStopSong
 				}
 

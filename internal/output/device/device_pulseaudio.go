@@ -65,8 +65,7 @@ func (d *pulseaudioDevice) Play(in <-chan *deviceCommon.Buffer) error {
 
 // PlayWithCtx starts the wave output device playing
 func (d *pulseaudioDevice) PlayWithCtx(ctx context.Context, in <-chan *deviceCommon.Buffer) error {
-	panmixer := mixing.GetPanMixer(d.mix.Channels)
-	if panmixer == nil {
+	if mixing.SpeakerMask(d.mix.Channels) == 0 {
 		return errors.New("invalid pan mixer - check channel count")
 	}
 

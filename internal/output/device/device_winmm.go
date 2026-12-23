@@ -168,7 +168,7 @@ func (d *winmmDevice) Play(in <-chan *deviceCommon.Buffer) error {
 
 // PlayWithCtx starts the wave output device playing
 func (d *winmmDevice) PlayWithCtx(ctx context.Context, in <-chan *deviceCommon.Buffer) error {
-	if mixing.GetPanMixer(d.mix.Channels) == nil {
+	if mixing.SpeakerMask(d.mix.Channels) == 0 {
 		return errors.New("invalid pan mixer - check channel count")
 	}
 

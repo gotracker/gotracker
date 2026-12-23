@@ -13,6 +13,24 @@ import (
 	"github.com/jfreymuth/pulse/proto"
 )
 
+func TestSpeakerMap(t *testing.T) {
+	for channels, want := range map[int][]byte{1: {0}, 2: {1, 2}, 4: {1, 2, 5, 6}, 6: {1, 2, 3, 7, 5, 6}, 8: {1, 2, 3, 7, 5, 6, 10, 11}} {
+		got := speakerMap(channels)
+		if len(got) != channels {
+			t.Fatalf("missing speaker map: %d",
+				channels)
+		}
+
+		for lane := range want {
+			if byte(got[lane]) != want[lane] {
+				t.Fatalf("unexpected channel order for %d speakers: %v",
+					channels,
+					got)
+			}
+		}
+	}
+}
+
 func TestOutputOwnership(t *testing.T) {
 	client := Client{ch: make(chan []byte), copied: make(chan struct{}), check: time.NewTicker(time.Hour)}
 	defer client.check.Stop()

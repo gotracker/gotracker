@@ -17,8 +17,9 @@ import (
 	deviceCommon "github.com/gotracker/gotracker/internal/output/device/common"
 	"github.com/gotracker/gotracker/internal/playlist"
 	"github.com/gotracker/playback/format"
-	itFeature "github.com/gotracker/playback/format/it/feature"
+	"github.com/gotracker/playback/format/it"
 	"github.com/gotracker/playback/mixing"
+	"github.com/gotracker/playback/mixing/volume"
 	playbackOutput "github.com/gotracker/playback/output"
 	playbackFeature "github.com/gotracker/playback/player/feature"
 	"github.com/gotracker/playback/player/machine"
@@ -204,14 +205,23 @@ func (p *renderer) acquire() *deviceCommon.Buffer {
 	}
 }
 
-func (p *renderer) newSampler(cfg *deviceCommon.Settings, disableBlocks bool) *sampler.Sampler {
+func (p *renderer) newSampler(cfg *deviceCommon.Settings, disableBlocks bool, profile PlaybackProfile) *sampler.Sampler {
 	out := sampler.NewSampler(cfg.SamplesPerSecond, cfg.Channels, float32(cfg.StereoSeparation)/100, nil)
 	if p.offline {
 		out.RenderPeriodFrames = out.SampleRate / 20
 	}
 
 	out.Mixer().DisableBlockVoices = disableBlocks
-	if cfg.Channels == 2 {
+	if len(profile.Cards) > 1 || cfg.Channels > 4 || profile.Layout == "headphones" {
+		out.Headphones, out.BassFeed = profile.Layout == "headphones", profile.BassFeed
+		out.OnSpeakers = func(row render.RowRender, samples []volume.Volume) {
+			if buf := p.acquire(); buf != nil {
+				buf.Speakers(row, samples, cfg.Channels)
+				buf.Track(&p.queued)
+				p.outBufs <- buf
+			}
+		}
+	} else if cfg.Channels == 2 {
 		out.Stereo = &mixing.StereoMixer{DisableBlockVoices: disableBlocks}
 		out.OnStereo = func(row render.RowRender, bus *mixing.StereoMixer) {
 			if buf := p.acquire(); buf != nil {
@@ -246,12 +256,15 @@ func (p *renderer) renderSongs(pl *playlist.Playlist, features []playbackFeature
 		}
 	}
 
-	canPossiblyLoop := true
+	canPossiblyLoop := !p.offline
 	if setting, ok := getFeatureByType[playbackFeature.SongLoop](features); ok {
-		canPossiblyLoop = (setting.Count != 0)
+		canPossiblyLoop = canPossiblyLoop && setting.Count != 0
 	}
 
-	out := p.newSampler(outCfg, renderSettings.DisableBlockVoices)
+	out := p.newSampler(outCfg, renderSettings.DisableBlockVoices, renderSettings.Playback)
+	if slides := renderSettings.Playback.LinearSlides; slides.IsSet() {
+		features = append([]playbackFeature.Feature{playbackFeature.QuirksMode{LinearSlides: slides}}, features...)
+	}
 
 	var us settings.UserSettings
 
@@ -266,7 +279,7 @@ func (p *renderer) renderSongs(pl *playlist.Playlist, features []playbackFeature
 
 	defer us.CloseTracing()
 
-	if count := renderSettings.renderWorkers(); count > 1 && us.Tracer == nil {
+	if count := renderSettings.renderWorkers(); count > 1 && us.Tracer == nil && out.OnSpeakers == nil {
 		const batchVoices = 96
 		const maxTick = 100 * time.Millisecond
 		frames := out.SampleRate / int(time.Second/maxTick)
@@ -316,28 +329,31 @@ playlistLoop:
 			cfg = append(cfg, playbackFeature.SetDefaultBPM{BPM: bpm})
 		}
 
-		var loopCount int
-		if canPossiblyLoop {
-			if l, ok := entry.Loop.Count.Get(); ok {
-				loopCount = l
-			}
+		loopCount, _ := entry.Loop.Count.Get()
+		if !canPossiblyLoop {
+			loopCount = 0
 		}
 
-		cfg = append(cfg,
-			playbackFeature.SongLoop{Count: loopCount},
-			itFeature.LongChannelOutput{Enabled: renderSettings.ITLongChannelOutput},
-			itFeature.NewNoteActions{Enabled: renderSettings.ITEnableNNA})
+		cfg = append(cfg, playbackFeature.SongLoop{Count: loopCount})
 
-		us.Reset()
+		renderSettings.Playback.resetPlayback(&us)
+		us.SkipRowText = p.offline
+		if songFmt == it.IT {
+			us.LongChannelOutput = false
+		}
+
 		if songFmt != nil {
 			if err := songFmt.ConvertFeaturesToSettings(&us, cfg); err != nil {
-				return fmt.Errorf("could not configure playback settings: %w", err)
+				return fmt.Errorf("could not configure playback settings: %w",
+					err)
 			}
 		}
 
-		us.CubicInterpolation = renderSettings.CubicInterpolation
-		us.ITAllSubsongs = renderSettings.ITAllSubsongs
-		us.SkipRowText = p.offline
+		renderSettings.Playback.apply(&us)
+		if songFmt == it.IT {
+			renderSettings.Playback.applyIT(&us)
+		}
+
 		us.Transport.QueuedFrames = p.queued.Load
 		if p.configure != nil {
 			if err := p.configure(&us, songData); err != nil {
@@ -353,6 +369,7 @@ playlistLoop:
 				Rate:    out.SampleRate,
 			}
 
+			applyOverride(&p.session.Profile.LegacyPPQ, renderSettings.Playback.LegacyPPQ)
 			if err := p.session.Configure(&us); err != nil {
 				return errors.Join(err, p.session.Close())
 			}
@@ -414,7 +431,7 @@ playlistLoop:
 		p.playedAtLeastOneEntry = true
 	}
 
-	if pl.IsLooping() {
+	if canPossiblyLoop && pl.IsLooping() {
 		goto playlistLoop
 	}
 

@@ -38,6 +38,14 @@ func (environment) updateFrom(cfg any, lookup func(string) (string, bool)) error
 		if err := setValueToField(f, val); err != nil {
 			return fmt.Errorf("error while parsing %q (%s): %w", name, envName, err)
 		}
+
+		if source, ok := cfg.(interface{ markEnv(string) }); ok {
+			if flag := info.Tag.Get("pflag"); flag != "" {
+				source.markEnv(flag)
+			} else if flag := info.Tag.Get("flag"); flag != "" {
+				source.markEnv(flag)
+			}
+		}
 	}
 
 	return nil

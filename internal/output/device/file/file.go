@@ -28,8 +28,8 @@ func GetFileDevice(extension string) (FileFactory, bool) {
 }
 
 func validateFileSettings(settings deviceCommon.Settings) error {
-	if mixing.GetPanMixer(settings.Channels) == nil {
-		return fmt.Errorf("unsupported channel count %d: expected 1, 2 or 4",
+	if mixing.SpeakerMask(settings.Channels) == 0 {
+		return fmt.Errorf("unsupported channel count %d: expected 1, 2, 4, 6 or 8",
 			settings.Channels)
 	}
 

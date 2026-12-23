@@ -4,7 +4,9 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/heucuva/optional"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/gotracker/gotracker/internal/config"
 	"github.com/gotracker/gotracker/internal/logging"
@@ -16,29 +18,30 @@ import (
 )
 
 // persistent flags
+var playbackFlags = newProfileFlags()
+
 var playSettings = config.NewConfig(play.Settings{
-	NumPremixBuffers:    64,
-	ITLongChannelOutput: false,
-	ITEnableNNA:         true,
+	NumPremixBuffers: 64,
 })
 
 var playOutputSettings = config.NewConfig(deviceCommon.Settings{
 	Channels:         2,
-	SamplesPerSecond: 44100,
+	SamplesPerSecond: play.DefaultProfile().SamplesPerSecond,
 	BitsPerSample:    16,
-	StereoSeparation: 50, // 50%
+	StereoSeparation: play.DefaultProfile().StereoSeparation,
 	Filepath:         "output.wav",
+	WAVFormatEx:      play.DefaultProfile().WAVFormatEx,
 })
 
 // flags
 type playFlagCfg struct {
-	LoopSong             bool `flag:"loop-song" env:"loop_song" f:"l" usage:"enable pattern loop (only works in single-song mode)"`
+	LoopSong             bool `flag:"loop-song" env:"loop_song" f:"l" usage:"repeat the selected song during single-file playback (default: play once)"`
 	StartingOrder        int  `flag:"starting-order" env:"starting_order" f:"o" usage:"starting order (<0 = use song/format default)"`
 	StartingRow          int  `flag:"starting-row" env:"starting_row" f:"r" usage:"starting row (<0 = use song/format default)"`
 	Randomized           bool `flag:"random" env:"random" f:"R" usage:"randomize the playlist"`
 	StartingBPM          int  `flag:"bpm" env:"bpm" usage:"starting BPM (<0 = use song/format default)"`
 	StartingTempo        int  `flag:"tempo" env:"tempo" usage:"starting Tempo (ticks per row) (<0 = use song/format default)"`
-	LoopPlaylist         bool `pflag:"loop-playlist" env:"loop_playlist" pf:"L" usage:"enable playlist loop (only useful in multi-song mode)"`
+	LoopPlaylist         bool `pflag:"loop-playlist" env:"loop_playlist" pf:"L" usage:"restart the playlist after its last entry, even for a single file"`
 	DisableNativeSamples bool `pflag:"disable-native-samples" env:"disable_native_samples" usage:"disable preconversion of samples to native sampling format"`
 	//DisablePreconvertSamples bool `pflag:"disable-preconvert-samples" env:"disable_preconvert_samples" usage:"disable preconversion of samples to 32-bit floats"`
 }
@@ -68,12 +71,14 @@ var playCmd = &cobra.Command{
 		if len(args) > 0 && args[0] == "help" {
 			return rootCmd.Help()
 		}
-		pl, err := getPlaylist(args)
+
+		profile, out, err := resolvePlayback(cmd.Flags(), playbackFlags, playOutputSettings)
 		if err != nil {
 			return err
 		}
 
-		playedAtLeastOne, err := playSongs(pl)
+		pl := getPlaylist(args, cmd.Flags(), playFlags)
+		playedAtLeastOne, err := playSongs(pl, profile, out)
 		if err != nil {
 			return err
 		}
@@ -86,15 +91,50 @@ var playCmd = &cobra.Command{
 	},
 }
 
-func getPlaylist(args []string) (*playlist.Playlist, error) {
+func getPlaylist(args []string, flags *pflag.FlagSet, options *config.Config[playFlagCfg]) *playlist.Playlist {
+	cfg := options.Get()
+	var pl *playlist.Playlist
 	if len(args) == 1 {
-		pl, err := getPlaylistFromYaml(args[0])
-		if err == nil && pl != nil {
-			return pl, nil
+		pl, _ = getPlaylistFromYaml(args[0])
+	}
+
+	if pl == nil {
+		pl = playlist.New()
+		for _, filename := range args {
+			pl.Add(playlist.Song{Filepath: filename})
 		}
 	}
 
-	return getPlaylistFromArgList(args)
+	setStart := func(name string, dest *optional.Value[int], value int) {
+		if !options.Overridden(flags, name) {
+			return
+		}
+		if value < 0 {
+			dest.Reset()
+		} else {
+			dest.Set(value)
+		}
+	}
+
+	entries := pl.GetPlaylist()
+	for _, index := range entries {
+		entry := pl.GetSong(index)
+		setStart("starting-order", &entry.Start.Order, cfg.StartingOrder)
+		setStart("starting-row", &entry.Start.Row, cfg.StartingRow)
+		setStart("bpm", &entry.BPM, cfg.StartingBPM)
+		setStart("tempo", &entry.Tempo, cfg.StartingTempo)
+		if options.Overridden(flags, "loop-song") {
+			if !cfg.LoopSong {
+				entry.Loop.Count = playlist.NewLoopCount(0)
+			} else if len(entries) == 1 {
+				entry.Loop.Count = playlist.NewLoopForever()
+			}
+		}
+	}
+
+	pl.SetLooping(cfg.LoopPlaylist)
+	pl.SetRandomized(cfg.Randomized)
+	return pl
 }
 
 func getPlaylistFromYaml(fn string) (*playlist.Playlist, error) {
@@ -112,47 +152,15 @@ func getPlaylistFromYaml(fn string) (*playlist.Playlist, error) {
 	return pl, nil
 }
 
-func getPlaylistFromArgList(args []string) (*playlist.Playlist, error) {
-	cfg := playFlags.Get()
-	pl := playlist.New()
-	for _, fn := range args {
-		song := playlist.Song{
-			Filepath: fn,
-		}
-		if cfg.StartingOrder >= 0 {
-			song.Start.Order.Set(cfg.StartingOrder)
-		}
-		if cfg.StartingRow >= 0 {
-			song.Start.Row.Set(cfg.StartingRow)
-		}
-		if cfg.StartingBPM >= 0 {
-			song.BPM.Set(cfg.StartingBPM)
-		}
-		if cfg.StartingTempo >= 0 {
-			song.Tempo.Set(cfg.StartingTempo)
-		}
-		if len(args) == 1 {
-			if cfg.LoopSong {
-				song.Loop.Count = playlist.NewLoopForever()
-			} else {
-				song.Loop.Count = playlist.NewLoopCount(0)
-			}
-		}
-		pl.Add(song)
-	}
-
-	pl.SetLooping(cfg.LoopPlaylist)
-	pl.SetRandomized(cfg.Randomized)
-	return pl, nil
-}
-
-func playSongs(pl *playlist.Playlist) (bool, error) {
+func playSongs(pl *playlist.Playlist, profile play.PlaybackProfile, out deviceCommon.Settings) (bool, error) {
 	cfg := playFlags.Get()
 
 	var features []feature.Feature
 	features = append(features, feature.UseNativeSampleFormat(!cfg.DisableNativeSamples))
 
-	return play.Playlist(pl, features, playSettings.Get(), playOutputSettings.Get(), playDebugSettings.Get(), logger.Get())
+	settings := *playSettings.Get()
+	settings.Playback = profile
+	return play.Playlist(pl, features, &settings, &out, playDebugSettings.Get(), logger.Get())
 }
 
 func registerPlayFlags(cmd *cobra.Command) {
@@ -169,6 +177,17 @@ func init() {
 	output.Setup()
 
 	playOutputSettings.Get().Name = output.DefaultOutputDeviceName
+
+	if err := playbackFlags.Overlay(config.StandardOverlays...).Update(playCmd); err != nil {
+		panic(err)
+	}
+
+	file := playCmd.PersistentFlags().Lookup("profiles-file")
+	profilesCmd.Flags().String(file.Name, file.DefValue, file.Usage)
+
+	if err := playCmd.RegisterFlagCompletionFunc("profile", completeProfile); err != nil {
+		panic(err)
+	}
 
 	if err := playSettings.Overlay(config.StandardOverlays...).Update(playCmd); err != nil {
 		panic(err)

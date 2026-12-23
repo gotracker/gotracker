@@ -17,9 +17,14 @@ import (
 	deviceCommon "github.com/gotracker/gotracker/internal/output/device/common"
 	"github.com/gotracker/gotracker/internal/playlist"
 	"github.com/gotracker/playback/filter"
+	itFeature "github.com/gotracker/playback/format/it/feature"
+	xmLayout "github.com/gotracker/playback/format/xm/layout"
+	"github.com/gotracker/playback/index"
 	"github.com/gotracker/playback/mixing"
 	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/output"
+	"github.com/gotracker/playback/period"
+	"github.com/gotracker/playback/player/feature"
 	"github.com/gotracker/playback/player/machine"
 	machineSettings "github.com/gotracker/playback/player/machine/settings"
 	"github.com/gotracker/playback/player/render"
@@ -28,6 +33,409 @@ import (
 	"github.com/gotracker/playback/song"
 	"github.com/gotracker/playback/tracing"
 )
+
+func renderProfilePCM(t *testing.T, profile PlaybackProfile, file string, endRow int, out deviceCommon.Settings) []byte {
+	t.Helper()
+	out.Channels = 2
+	return renderProfileWAV(t, profile, file, endRow, out)[44:]
+}
+
+func renderProfileWAV(t *testing.T, profile PlaybackProfile, file string, endRow int, out deviceCommon.Settings) []byte {
+	t.Helper()
+	list := playlist.New()
+	entry := playlist.Song{Filepath: filepath.Join("../../test", file)}
+	entry.End.Order.Set(0)
+	entry.End.Row.Set(endRow)
+	list.Add(entry)
+	settings := Settings{Playback: profile, NumPremixBuffers: 2}
+	out.Name, out.Filepath = "file", filepath.Join(t.TempDir(), "song.wav")
+	out.BitsPerSample = 16
+	var diagnostic bytes.Buffer
+	played, err := Playlist(list, nil, &settings, &out, &DebugSettings{}, log.New(&diagnostic, "", 0))
+	if err != nil || !played {
+		t.Fatal(err, diagnostic.String())
+	}
+
+	wav, err := os.ReadFile(out.Filepath)
+	if err != nil || len(wav) <= 44 || len(bytes.Trim(wav[44:], "\x00")) == 0 {
+		t.Fatalf("%s: no audio for %s: %v",
+			profile.Name,
+			file,
+			err)
+	}
+
+	return wav
+}
+
+func TestRackWAVOutput(t *testing.T) {
+	for _, test := range []struct {
+		name, song string
+		channels   int
+		mask       uint32
+		bass       bool
+	}{
+		{"pt2/4*covox", "1942.mod", 4, 0x33, false},
+		{"st3/2*gus", "celestial_fantasia.s3m", 6, 0x3f, false},
+		{"it/2*gus+2*covox", "fq-hypno.it", 8, 0x63f, false},
+		{"it/4*sb16", "fq-hypno.it", 8, 0x63f, true},
+		{"pt2/covox", "1942.mod", 6, 0x3f, true},
+	} {
+		profile, err := LookupProfile(test.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		profile.BassFeed = test.bass
+		wav := renderProfileWAV(t, profile, test.song, 8, deviceCommon.Settings{Channels: test.channels, SamplesPerSecond: 48000, StereoSeparation: 100, WAVFormatEx: true})
+		order := binary.LittleEndian
+		if len(wav) <= 68 || order.Uint32(wav[4:]) != uint32(len(wav)-8) || order.Uint32(wav[16:]) != 40 || order.Uint16(wav[20:]) != 0xfffe || int(order.Uint16(wav[22:])) != test.channels || order.Uint32(wav[40:]) != test.mask || string(wav[60:64]) != "data" || order.Uint32(wav[64:]) != uint32(len(wav)-68) {
+			t.Fatalf("invalid extended WAV header: %s",
+				test.name)
+		}
+
+		pcm := wav[68:]
+		if len(pcm)%(test.channels*2) != 0 {
+			t.Fatal("partial speaker frame")
+		}
+
+		var active [8]bool
+		for index := 0; index < len(pcm); index += 2 {
+			if order.Uint16(pcm[index:]) != 0 {
+				active[index/2%test.channels] = true
+			}
+		}
+
+		if !active[0] || !active[test.channels-2] || test.channels > 4 && active[3] != test.bass {
+			t.Fatalf("unexpected active speakers for %s: %v",
+				test.name,
+				active)
+		}
+	}
+}
+
+func TestOPL3FileOutput(t *testing.T) {
+	render := func(profile PlaybackProfile) []byte {
+		t.Helper()
+		return renderProfilePCM(t, profile, "adlib.s3m", 1, deviceCommon.Settings{SamplesPerSecond: 44100, StereoSeparation: 50})
+	}
+
+	mono := DefaultProfile()
+	mono.OPL3.Set(false)
+	legacy, stereo := render(mono), render(DefaultProfile())
+	if len(legacy) != len(stereo) || bytes.Equal(legacy, stereo) {
+		t.Fatal("OPL3 must change the synthesis without changing the song timing")
+	}
+
+	sb16, err := LookupProfile("st3/sb16")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	desktop, err := LookupProfile("openmpt")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if historical := render(sb16); bytes.Equal(stereo, historical) || !bytes.Equal(stereo, render(desktop)) {
+		t.Fatal("the SB16 driver must be distinct and leave desktop playback unchanged")
+	}
+}
+
+func TestCrossFormatProfiles(t *testing.T) {
+	for _, test := range []struct {
+		file, profile, baseline string
+	}{
+		{"Tremor.xm", "pt2/sb16", "default/sb16"},
+		{"fq-hypno.it", "st3/ess", "default/ess"},
+	} {
+		t.Run(test.profile, func(t *testing.T) {
+			render := func(name string) []byte {
+				t.Helper()
+				profile, err := LookupProfile(name)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				return renderProfilePCM(t, profile, test.file, 8, deviceCommon.Settings{SamplesPerSecond: 48000, StereoSeparation: 100})
+			}
+
+			if bytes.Equal(render(test.profile), render(test.baseline)) {
+				t.Fatalf("%s had no effect on %s compared with %s",
+					test.profile,
+					test.file,
+					test.baseline)
+			}
+		})
+	}
+}
+
+func TestPT2CovoxIT(t *testing.T) {
+	for _, name := range []string{"pt2/covox", "pt2/sb16"} {
+		profile, err := LookupProfile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		out := deviceCommon.Settings{SamplesPerSecond: 48000, StereoSeparation: 100}
+		raw := renderProfilePCM(t, profile, "fq-hypno.it", 8, out)
+		unequal := 0
+		for offset := 0; offset < len(raw); offset += 4 {
+			if !bytes.Equal(raw[offset:offset+2], raw[offset+2:offset+4]) {
+				unequal++
+			}
+		}
+
+		if (unequal == 0) != (name == "pt2/covox") {
+			t.Fatalf("%s: %d of %d frames have unequal channels",
+				name,
+				unequal,
+				len(raw)/4)
+		}
+	}
+}
+
+func TestPT2AudioDriveModels(t *testing.T) {
+	renders := make(map[machineSettings.Platform][]byte)
+	for _, test := range []struct {
+		name     string
+		platform machineSettings.Platform
+		mono     bool
+	}{
+		{"pt2/es488", machineSettings.PlatformES488, true},
+		{"pt2/es688", machineSettings.PlatformES688, false},
+		{"pt2/es1488", machineSettings.PlatformES1488, true},
+		{"pt2/es1688", machineSettings.PlatformESS, false},
+		{"pt2/ess", machineSettings.PlatformESS, false},
+		{"pt2/es1868", machineSettings.PlatformES1868, false},
+		{"pt2/es1869", machineSettings.PlatformES1869, false},
+		{"pt2/solo-1", machineSettings.PlatformES1869, false},
+		{"pt2/es1968", machineSettings.PlatformES1968, false},
+		{"pt2/allegro", machineSettings.PlatformES1968, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			profile, err := LookupProfile(test.name)
+			if err != nil || profile.Platform != test.platform {
+				t.Fatalf("selected %s: %v",
+					profile.Platform,
+					err)
+			}
+
+			out := deviceCommon.Settings{SamplesPerSecond: 48000, StereoSeparation: 100}
+			raw := renderProfilePCM(t, profile, "mothershipftw-stroberev2.xm", 16, out)
+			mono := true
+			for offset := 0; offset < len(raw); offset += 4 {
+				if !bytes.Equal(raw[offset:offset+2], raw[offset+2:offset+4]) {
+					mono = false
+					break
+				}
+			}
+
+			if mono != test.mono {
+				t.Fatalf("unexpected mono=%t at full separation",
+					mono)
+			}
+
+			if previous, ok := renders[test.platform]; ok && !bytes.Equal(previous, raw) {
+				t.Fatalf("alias changed %s output",
+					test.platform)
+			}
+
+			renders[test.platform] = raw
+		})
+	}
+
+	clocks := []machineSettings.Platform{machineSettings.PlatformESS, machineSettings.PlatformES1868, machineSettings.PlatformES1869}
+	for index, platform := range clocks {
+		for _, other := range clocks[:index] {
+			if bytes.Equal(renders[platform], renders[other]) {
+				t.Errorf("%s and %s produced identical audio at different card clocks",
+					platform,
+					other)
+			}
+		}
+	}
+}
+
+func TestPT2ESSOutputChannels(t *testing.T) {
+	profile, err := LookupProfile("pt2/ess")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for side := range 2 {
+		queue := newRenderer(t.Context(), 1)
+		queue.offline = true
+		list := playlist.New()
+		list.Add(playlist.Song{Filepath: "../../test/mothershipftw-stroberev2.xm"})
+		channels := 0
+		queue.configure = func(_ *machineSettings.UserSettings, data song.Data) error {
+			channels = data.GetNumChannels()
+			return nil
+		}
+
+		cfg := Settings{Playback: profile, RenderWorkers: 2}
+		device := deviceCommon.Settings{Channels: 2, SamplesPerSecond: profile.SamplesPerSecond, StereoSeparation: profile.StereoSeparation}
+		var audible [2]int
+		err := queue.renderSongs(list, nil, &cfg, &device, func(engine machine.MachineTicker, _ *deviceCommon.Settings, out *sampler.Sampler, _ time.Duration, _ tracing.Tracer) error {
+			control := engine.(interface {
+				SetChannelMute(index.Channel, bool) error
+			})
+			for slot := range channels {
+				lane := [4]int{0, 1, 1, 0}[slot%4]
+				if err := control.SetChannelMute(index.Channel(slot), lane != side); err != nil {
+					return err
+				}
+			}
+
+			out.OnStereo = nil
+			for range 64 {
+				if err := engine.Tick(out); err != nil {
+					return err
+				}
+
+				for _, frame := range out.Stereo.Frames {
+					for lane, value := range frame {
+						if value != 0 {
+							audible[lane]++
+						}
+					}
+				}
+			}
+
+			return nil
+		})
+		if err != nil || audible[side] == 0 || audible[1-side] != 0 {
+			t.Fatalf("PT2/ESS side %d: nonzero samples %v: %v",
+				side,
+				audible,
+				err)
+		}
+	}
+}
+
+func TestSongRepeatPolicy(t *testing.T) {
+	for _, test := range []struct {
+		name                   string
+		all, offline, file, xm bool
+		loop                   playlist.Loop
+		want                   int
+	}{
+		{name: "direct"},
+		{name: "repeat song", loop: playlist.Loop{Count: playlist.NewLoopForever()}, want: -1},
+		{name: "playlist count", loop: playlist.Loop{Count: playlist.NewLoopCount(2)}, want: 2},
+		{name: "play once", loop: playlist.Loop{Count: playlist.NewLoopCount(0)}},
+		{name: "all IT subsongs", all: true},
+		{name: "IT option on XM", all: true, xm: true},
+		{name: "offline", offline: true},
+		{name: "file prevents repeats", file: true, loop: playlist.Loop{Count: playlist.NewLoopForever()}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			queue := newRenderer(t.Context(), 1)
+			queue.offline = test.offline
+			list := playlist.New()
+			path := "../../test/fq-hypno.it"
+			if test.xm {
+				path = "../../test/Tremor.xm"
+			}
+
+			list.Add(playlist.Song{Filepath: path, Loop: test.loop})
+			cfg := Settings{RenderWorkers: 1, Playback: DefaultProfile()}
+			if test.all {
+				cfg.Playback.ITAllSubsongs.Set(true)
+			}
+
+			var features []feature.Feature
+			if test.file {
+				features = append(features, feature.SongLoop{Count: 0})
+				list.SetLooping(true)
+			}
+
+			queue.configure = func(us *machineSettings.UserSettings, _ song.Data) error {
+				if queue.song != 0 || us.SongLoopCount != test.want || us.ITAllSubsongs != test.all {
+					t.Fatalf("song=%d repeats=%d all=%t",
+						queue.song,
+						us.SongLoopCount,
+						us.ITAllSubsongs)
+				}
+
+				return nil
+			}
+
+			out := deviceCommon.Settings{Channels: 2, SamplesPerSecond: 48000}
+			err := queue.renderSongs(list, features, &cfg, &out, func(engine machine.MachineTicker, _ *deviceCommon.Settings, _ *sampler.Sampler, _ time.Duration, _ tracing.Tracer) error {
+				if engine.CanOrderLoop() != (test.want != 0) {
+					t.Fatal("machine repeat setting did not match the resolved loop count")
+				}
+
+				return nil
+			})
+			if err != nil || queue.song != 1 {
+				t.Fatal(err, queue.song)
+			}
+		})
+	}
+}
+
+func TestITFeaturePrecedence(t *testing.T) {
+	for _, manual := range []bool{false, true} {
+		queue := newRenderer(t.Context(), 1)
+		queue.offline = true
+		list := playlist.New()
+		list.Add(playlist.Song{Filepath: "../../test/fq-hypno.it"})
+		list.Add(playlist.Song{Filepath: "../../test/Tremor.xm"})
+		cfg := Settings{RenderWorkers: 1, Playback: DefaultProfile()}
+		if manual {
+			cfg.Playback.ITEnableNNA.Set(false)
+			cfg.Playback.ITLongChannelOutput.Set(false)
+			cfg.Playback.SkipRowText.Set(false)
+		}
+
+		features := []feature.Feature{itFeature.LongChannelOutput{Enabled: true}, itFeature.NewNoteActions{Enabled: manual}}
+		queue.configure = func(us *machineSettings.UserSettings, data song.Data) error {
+			wantLong := !manual || queue.song != 0
+			if us.LongChannelOutput != wantLong || us.EnableNewNoteActions != (queue.song != 0) || us.SkipRowText == manual {
+				t.Fatalf("unexpected display or note settings for song %d, manual=%t",
+					queue.song,
+					manual)
+			}
+
+			return nil
+		}
+
+		err := queue.renderSongs(list, features, &cfg, &deviceCommon.Settings{Channels: 2, SamplesPerSecond: 44100}, func(machine.MachineTicker, *deviceCommon.Settings, *sampler.Sampler, time.Duration, tracing.Tracer) error {
+			return nil
+		})
+		if err != nil || queue.song != 2 {
+			t.Fatal("mixed-format playlist", err, queue.song)
+		}
+	}
+}
+
+func TestLinearSlidesBeforeLoad(t *testing.T) {
+	for _, linear := range []bool{true, false} {
+		queue := newRenderer(t.Context(), 1)
+		list := playlist.New()
+		list.Add(playlist.Song{Filepath: "../../test/Tremor.xm"})
+		cfg := Settings{RenderWorkers: 1, Playback: DefaultProfile()}
+		cfg.Playback.LinearSlides.Set(linear)
+		loaded := errors.New("loaded")
+		queue.configure = func(us *machineSettings.UserSettings, data song.Data) error {
+			_, isLinear := data.(*xmLayout.Song[period.Linear])
+			_, isAmiga := data.(*xmLayout.Song[period.Amiga])
+			if isLinear != linear || isAmiga == linear {
+				t.Fatalf("linear-slides=%t loaded %T",
+					linear,
+					data)
+			}
+
+			return loaded
+		}
+		err := queue.renderSongs(list, nil, &cfg, &deviceCommon.Settings{Channels: 2, SamplesPerSecond: 44100}, nil)
+		if !errors.Is(err, loaded) {
+			t.Fatal(err)
+		}
+	}
+}
 
 func TestRenderWorkers(t *testing.T) {
 	previous := runtime.GOMAXPROCS(0)

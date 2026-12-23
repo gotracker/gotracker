@@ -85,7 +85,10 @@ func newFileWavDevice(settings deviceCommon.Settings) (File, error) {
 	}
 
 	formatSize := uint32(16)
-	if settings.WAVFormatEx {
+	formatTag := uint16(1)
+	if settings.Channels > 4 || settings.Channels == 4 && settings.WAVFormatEx {
+		formatSize, formatTag = 40, 0xfffe
+	} else if settings.WAVFormatEx {
 		formatSize += 2
 	}
 
@@ -94,7 +97,7 @@ func newFileWavDevice(settings deviceCommon.Settings) (File, error) {
 		return nil, err
 	}
 
-	if err := binary.Write(w, binary.LittleEndian, uint16(0x001)); err != nil { // AudioFormat // = win32.WAVE_FORMAT_PCM
+	if err := binary.Write(w, binary.LittleEndian, formatTag); err != nil {
 		return nil, err
 	}
 
@@ -118,7 +121,16 @@ func newFileWavDevice(settings deviceCommon.Settings) (File, error) {
 		return nil, err
 	}
 
-	if settings.WAVFormatEx {
+	if formatSize == 40 {
+		var extension [24]byte
+		binary.LittleEndian.PutUint16(extension[:], 22)
+		binary.LittleEndian.PutUint16(extension[2:], uint16(settings.BitsPerSample))
+		binary.LittleEndian.PutUint32(extension[4:], mixing.SpeakerMask(settings.Channels))
+		copy(extension[8:], []byte{1, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71})
+		if _, err := w.Write(extension[:]); err != nil {
+			return nil, err
+		}
+	} else if settings.WAVFormatEx {
 		if err := binary.Write(w, binary.LittleEndian, uint16(0)); err != nil {
 			return nil, err
 		}

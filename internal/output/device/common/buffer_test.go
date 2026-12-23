@@ -12,6 +12,26 @@ import (
 	"github.com/gotracker/playback/player/render"
 )
 
+func TestSpeakerBufferOwnership(t *testing.T) {
+	buf := <-NewBuffers(1)
+	samples := []volume.Volume{0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875}
+	buf.Speakers(render.RowRender{Order: 3}, samples, 8)
+	clear(samples)
+	pcm, ints := buf.PCM(8, sampling.Format16BitLESigned), buf.Ints(8, 16)
+	if len(pcm) != 16 || buf.SamplesLen != 1 || buf.Row.Order != 3 {
+		t.Fatal("unexpected speaker block")
+	}
+
+	for lane := range 8 {
+		if pcm[lane*2] != 0 || pcm[lane*2+1] != byte(lane*16) || ints[lane][0] != int32(lane*4096) {
+			t.Fatalf("lost lane %d: %x %v",
+				lane,
+				pcm,
+				ints)
+		}
+	}
+}
+
 func TestBufferOwnership(t *testing.T) {
 	free := NewBuffers(2)
 	first, second := <-free, <-free

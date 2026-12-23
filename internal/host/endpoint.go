@@ -36,6 +36,7 @@ type endpoint struct {
 	overflow                       chan struct{}
 	jobs                           chan delivery
 	generation                     atomic.Uint64
+	dumpBudget                     atomic.Int64
 	abort                          chan struct{}
 	abortOnce                      sync.Once
 	done                           chan struct{}
@@ -69,10 +70,19 @@ func (port *endpoint) receive(event plugin.MIDIEvent, when time.Time) {
 	}
 }
 
+func dumpBudget(batch []scheduled) int64 {
+	var budget time.Duration
+	for _, item := range batch {
+		budget += sysExTimeout(item.event.SysEx)
+	}
+
+	return int64(budget)
+}
+
 func (port *endpoint) run() {
 	defer close(port.done)
 	deliver := func(item scheduled) error {
-		return port.output.Write(item.event)
+		return writeMIDI(port.output, item.event, port.abort)
 	}
 
 	if timed, ok := port.output.(interface{ writeScheduled(scheduled) error }); ok {
@@ -113,11 +123,13 @@ func (port *endpoint) run() {
 			return
 		case job := <-port.jobs:
 			if job.generation != port.generation.Load() {
+				port.dumpBudget.Add(-dumpBudget(job.batch))
 				continue
 			}
 
 			if job.generation != generation {
 				generation = job.generation
+				port.dumpBudget.Add(-dumpBudget(pending))
 				clear(pending)
 				pending = pending[:0]
 				if port.writeErr = cleanup(); port.writeErr != nil {
@@ -151,7 +163,9 @@ func (port *endpoint) run() {
 			}
 
 			event := item.event
-			if event.SysEx == nil {
+			if event.SysEx != nil {
+				port.dumpBudget.Add(-int64(sysExTimeout(event.SysEx)))
+			} else {
 				state.record(event.Short)
 				switch event.Short[0] {
 				case 0xfa, 0xfb:
@@ -185,10 +199,16 @@ func (port *endpoint) enqueue(job delivery) error {
 	}
 
 	job.generation = port.generation.Load()
+	budget := dumpBudget(job.batch)
+	if budget != 0 {
+		port.dumpBudget.Add(budget)
+	}
+
 	select {
 	case port.jobs <- job:
 		return nil
 	default:
+		port.dumpBudget.Add(-budget)
 		port.cancel()
 		return errors.New("MIDI delivery queue full")
 	}
@@ -280,7 +300,12 @@ func (port *endpoint) Close() error {
 			return
 		}
 
-		deadline := time.NewTimer(3 * time.Second)
+		timeout := 3 * time.Second
+		if port.end {
+			timeout += time.Duration(port.dumpBudget.Load())
+		}
+
+		deadline := time.NewTimer(timeout)
 		defer deadline.Stop()
 		if port.end {
 			select {
@@ -289,7 +314,7 @@ func (port *endpoint) Close() error {
 			case <-deadline.C:
 				port.cancel()
 				port.closeErr = errors.Join(port.closeErr, errors.New("MIDI shutdown queue timed out"))
-				return
+				deadline.Reset(3 * time.Second)
 			}
 		}
 
@@ -299,6 +324,14 @@ func (port *endpoint) Close() error {
 		case <-deadline.C:
 			port.cancel()
 			port.closeErr = errors.Join(port.closeErr, errors.New("MIDI shutdown timed out"))
+			if port.end {
+				deadline.Reset(3 * time.Second)
+				select {
+				case <-port.done:
+					port.closeErr = errors.Join(port.closeErr, port.writeErr)
+				case <-deadline.C:
+				}
+			}
 		}
 	})
 	return port.closeErr

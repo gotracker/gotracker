@@ -5,10 +5,12 @@ package pulseaudio
 import (
 	"bytes"
 	"context"
+	"errors"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
-	"time"
 
+	"github.com/gotracker/gotracker/internal/output/device/common"
 	"github.com/jfreymuth/pulse"
 	"github.com/jfreymuth/pulse/proto"
 )
@@ -32,8 +34,7 @@ func TestSpeakerMap(t *testing.T) {
 }
 
 func TestOutputOwnership(t *testing.T) {
-	client := Client{ch: make(chan []byte), copied: make(chan struct{}), check: time.NewTicker(time.Hour)}
-	defer client.check.Stop()
+	client := Client{ch: make(chan []byte), copied: make(chan struct{})}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	data := []byte{1, 2, 3, 4, 5, 6}
@@ -81,18 +82,88 @@ type testServer struct {
 	reply   chan error
 }
 
-func (*testServer) Running() bool       { return true }
-func (*testServer) StreamIndex() uint32 { return 42 }
-
 func (server *testServer) Close() {
 	if server.reply != nil {
 		close(server.reply)
 	}
 }
 
-func (server *testServer) RawRequest(req proto.RequestArgs, _ proto.Reply) error {
+func (server *testServer) Request(req proto.RequestArgs, _ proto.Reply) error {
 	server.request = req
 	return <-server.reply
+}
+
+func TestPlaybackRefills(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server := &testServer{reply: make(chan error)}
+		client := Client{
+			pc:         server,
+			ch:         make(chan []byte),
+			copied:     make(chan struct{}),
+			frameBytes: 4,
+			primed:     4,
+		}
+
+		defer client.Close()
+		client.r.Write(make([]byte, 16))
+		var block [16]byte
+		if count, err := client.Read(block[:]); err != nil || count != 16 || block != [16]byte{} {
+			t.Fatal("bad startup silence", count, err, block)
+		}
+
+		var queue common.FrameQueue
+		client.TrackPlayback(&queue)
+		var queued atomic.Int64
+		free := common.NewBuffers(1)
+		buf := <-free
+		buf.SamplesLen = 6
+		buf.Track(&queued)
+		queue.Append(buf.Transfer(), buf.SamplesLen)
+		pcm := []byte("abcdefghijklmnopqrstuvwx")
+		done := make(chan error, 1)
+		go func() { done <- client.Output(t.Context(), pcm) }()
+		if count, err := client.Read(block[:]); err != nil || count != 16 || !bytes.Equal(block[:], pcm[:16]) {
+			t.Fatal("bad first music block", count, err, block)
+		}
+
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+
+		buf.Release()
+		clear(pcm)
+		if queued.Load() != 6 {
+			t.Fatal("copy retired music", queued.Load())
+		}
+
+		if count, err := client.Read(block[:]); err != nil || count != 8 || string(block[:8]) != "qrstuvwx" {
+			t.Fatal("bad split music block", count, err, block)
+		}
+
+		if queued.Load() != 2 {
+			t.Fatalf("after the server requested a four-frame refill: queued %d, want 2",
+				queued.Load())
+		}
+
+		buf = <-free
+		buf.SamplesLen = 2
+		buf.Track(&queued)
+		queue.Append(buf.Transfer(), buf.SamplesLen)
+		go func() { done <- client.Output(t.Context(), []byte("12345678")) }()
+		if count, err := client.Read(block[8:]); err != nil || count != 8 || string(block[:]) != "qrstuvwx12345678" {
+			t.Fatal("bad refill across rows", count, err, block)
+		}
+
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+
+		buf.Release()
+		if queued.Load() != 4 {
+			t.Fatalf("continuing a short read retired audio twice: queued %d, want 4",
+				queued.Load())
+		}
+	})
 }
 
 func TestDrainMarkerEndsRead(t *testing.T) {
@@ -101,10 +172,9 @@ func TestDrainMarkerEndsRead(t *testing.T) {
 			server := &testServer{reply: make(chan error)}
 			client := Client{
 				pc:     server,
-				strm:   &testServer{},
+				index:  42,
 				ch:     make(chan []byte),
 				copied: make(chan struct{}),
-				check:  time.NewTicker(time.Hour),
 			}
 
 			defer client.Close()
@@ -127,7 +197,7 @@ func TestDrainMarkerEndsRead(t *testing.T) {
 			}
 
 			req, ok := server.request.(*proto.DrainPlaybackStream)
-			if !ok || req.StreamIndex != server.StreamIndex() {
+			if !ok || req.StreamIndex != client.index {
 				t.Fatalf("unexpected drain request: %#v",
 					server.request)
 			}
@@ -139,7 +209,7 @@ func TestDrainMarkerEndsRead(t *testing.T) {
 			default:
 			}
 			server.reply <- want
-			if err := <-drained; err != want {
+			if err := <-drained; !errors.Is(err, want) {
 				t.Fatalf("drain returned %v, want %v",
 					err,
 					want)
@@ -153,10 +223,8 @@ func TestCancelPendingDrain(t *testing.T) {
 		server := &testServer{reply: make(chan error)}
 		client := Client{
 			pc:     server,
-			strm:   &testServer{},
 			ch:     make(chan []byte),
 			copied: make(chan struct{}),
-			check:  time.NewTicker(time.Hour),
 		}
 
 		defer client.Close()
@@ -198,8 +266,7 @@ func TestCancelPendingDrain(t *testing.T) {
 }
 
 func TestCancelOutput(t *testing.T) {
-	client := Client{ch: make(chan []byte), check: time.NewTicker(time.Hour)}
-	defer client.check.Stop()
+	client := Client{ch: make(chan []byte)}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if err := client.Output(ctx, []byte{1}); err != context.Canceled {

@@ -830,6 +830,41 @@ func TestEntryTransport(t *testing.T) {
 	}
 }
 
+func TestSeekDuringDrain(t *testing.T) {
+	queue := newRenderer(t.Context(), 2)
+	list := playlist.New()
+	list.Add(playlist.Song{Filepath: "../../test/ode_to_protracker.mod"})
+	device := &deviceCommon.Settings{Channels: 2, SamplesPerSecond: 48000}
+	var rendered bool
+	err := queue.renderSongs(list, nil, &Settings{}, device, func(engine machine.MachineTicker, _ *deviceCommon.Settings, out *sampler.Sampler, _ time.Duration, _ tracing.Tracer) error {
+		player := Player{ctx: t.Context(), m: engine, s: out, session: &host.Session{}, draining: true, drained: 123}
+		if err := player.seek(-1); err == nil || !player.draining || player.drained != 123 {
+			t.Fatal("failed seek changed the tail drain")
+		}
+
+		if err := player.seek(1); err != nil || player.draining || player.drained != 0 {
+			t.Fatal("seek did not reset the tail drain", err)
+		}
+
+		if err := player.update(0); err != nil {
+			t.Fatal(err)
+		}
+
+		select {
+		case buffer := <-queue.outBufs:
+			buffer.Release()
+			rendered = true
+		default:
+			t.Fatal("no audio after seek")
+		}
+
+		return nil
+	})
+	if err != nil || !rendered {
+		t.Fatal("failed to render after seek", err)
+	}
+}
+
 func TestQueueCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancelCause(t.Context())
 	queue := newRenderer(ctx, 1)

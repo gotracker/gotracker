@@ -6,6 +6,7 @@ package device
 import (
 	"context"
 	"errors"
+	"time"
 
 	deviceCommon "github.com/gotracker/gotracker/internal/output/device/common"
 	"github.com/gotracker/playback/mixing"
@@ -59,6 +60,7 @@ func newDSoundDevice(settings deviceCommon.Settings) (Device, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	d.ds = ds
 	if d.ds == nil {
 		return nil, errors.New("could not create directsound device")
@@ -70,6 +72,7 @@ func newDSoundDevice(settings deviceCommon.Settings) (Device, error) {
 		ds.Close()
 		return nil, err
 	}
+
 	d.lpdsbPrimary = lpdsbPrimary
 	d.wfx = wfx
 
@@ -88,6 +91,7 @@ type playbackData struct {
 
 type playbackBuffer struct {
 	buffer   *directsound.Buffer
+	queue    deviceCommon.FrameQueue
 	events   []directsound.PositionNotify
 	rows     []playbackData
 	size     int
@@ -136,7 +140,9 @@ func (d *dsoundDevice) PlayWithCtx(ctx context.Context, in <-chan *deviceCommon.
 	ready := make(chan *playbackBuffer, len(buffers))
 	size := int(d.wfx.NSamplesPerSec/2) * int(d.wfx.NBlockAlign)
 	defer func() {
-		for _, buf := range buffers {
+		for idx := range buffers {
+			buf := &buffers[idx]
+			buf.queue.Reset()
 			if buf.buffer != nil {
 				buf.buffer.Release()
 			}
@@ -154,6 +160,7 @@ func (d *dsoundDevice) PlayWithCtx(ctx context.Context, in <-chan *deviceCommon.
 		buffers[idx] = playbackBuffer{buffer: secondary, size: size}
 		available <- &buffers[idx]
 	}
+
 	done := make(chan error, 1)
 	go func() {
 		defer close(ready)
@@ -165,6 +172,8 @@ func (d *dsoundDevice) PlayWithCtx(ctx context.Context, in <-chan *deviceCommon.
 			<-done
 			return err
 		}
+
+		buf.queue.Reset()
 		clear(buf.rows)
 		buf.rows = buf.rows[:0]
 		buf.writePos = 0
@@ -175,6 +184,7 @@ func (d *dsoundDevice) PlayWithCtx(ctx context.Context, in <-chan *deviceCommon.
 
 func (d *dsoundDevice) fillBuffers(ctx context.Context, in <-chan *deviceCommon.Buffer, available <-chan *playbackBuffer, ready chan<- *playbackBuffer) error {
 	buf := <-available
+	stride := int(d.wfx.NBlockAlign)
 	for {
 		select {
 		case <-ctx.Done():
@@ -197,25 +207,62 @@ func (d *dsoundDevice) fillBuffers(ctx context.Context, in <-chan *deviceCommon.
 			if len(pcm) > 0 {
 				buf.rows = append(buf.rows, playbackData{row: row.Row, pos: buf.writePos})
 			}
+			counter := row.Transfer()
+			release := func() {
+				if counter != nil && len(pcm) > 0 {
+					counter.Add(-int64(len(pcm) / stride))
+				}
+
+				row.Release()
+			}
+
 			for len(pcm) > 0 {
 				written, err := buf.write(pcm, 0)
 				if err != nil {
-					row.Release()
+					release()
 					return err
 				}
+
+				buf.queue.Append(counter, written/stride)
 				pcm = pcm[written:]
 				if buf.writePos == buf.size {
 					ready <- buf
 					select {
 					case <-ctx.Done():
-						row.Release()
+						release()
 						return ctx.Err()
 					case buf = <-available:
 					}
 				}
 			}
-			row.Release()
+
+			release()
 		}
+	}
+}
+
+func (d *dsoundDevice) waitForPosition(p *playbackBuffer, index int) error {
+	stride := int64(d.wfx.NBlockAlign)
+	for {
+		err := win32.WaitForSingleObject(p.events[index].EventNotify, 5*time.Millisecond)
+		if err == nil {
+			if index < len(p.rows) {
+				p.queue.Advance(int64(p.rows[index].pos) / stride)
+			}
+
+			return nil
+		}
+
+		if !errors.Is(err, win32.WaitTimeout) {
+			return err
+		}
+
+		cursor, _, err := p.buffer.GetCurrentPosition()
+		if err != nil {
+			return err
+		}
+
+		p.queue.Advance(int64(cursor) / stride)
 	}
 }
 
@@ -224,6 +271,7 @@ func (d *dsoundDevice) playWaveBuffer(p *playbackBuffer) error {
 	if err != nil {
 		return err
 	}
+
 	defer notify.Release()
 
 	for len(p.events) <= len(p.rows) {
@@ -231,11 +279,14 @@ func (d *dsoundDevice) playWaveBuffer(p *playbackBuffer) error {
 		if err != nil {
 			return err
 		}
+
 		p.events = append(p.events, directsound.PositionNotify{EventNotify: event})
 	}
+
 	for idx, row := range p.rows {
 		p.events[idx].Offset = uint32(row.pos)
 	}
+
 	end := len(p.rows)
 	p.events[end].Offset = directsound.DSBPN_OFFSETSTOP
 	if err := notify.SetNotificationPositions(p.events[:end+1]); err != nil {
@@ -248,14 +299,16 @@ func (d *dsoundDevice) playWaveBuffer(p *playbackBuffer) error {
 	}
 
 	for idx, row := range p.rows {
-		if err := win32.WaitForSingleObjectInfinite(p.events[idx].EventNotify); err != nil {
+		if err := d.waitForPosition(p, idx); err != nil {
 			return err
 		}
+
 		if d.onRowOutput != nil {
 			d.onRowOutput(deviceCommon.KindSoundCard, row.row)
 		}
 	}
-	return win32.WaitForSingleObjectInfinite(p.events[end].EventNotify)
+
+	return d.waitForPosition(p, end)
 }
 
 // Close closes the wave output device
@@ -263,9 +316,11 @@ func (d *dsoundDevice) Close() error {
 	if d.lpdsbPrimary != nil {
 		d.lpdsbPrimary.Release()
 	}
+
 	if d.ds != nil {
 		d.ds.Close()
 	}
+
 	return nil
 }
 

@@ -149,7 +149,8 @@ static Word dispatch(Effect *effect, int opcode, int index, Word value, void *da
         return host(effect, HOST_PROCESS_EVENTS, 0, 0, data, 0);
 
     case EFFECT_OPEN_EDITOR:
-        return host(effect, HOST_SIZE_WINDOW, 320, 240, 0, 0);
+        host(effect, HOST_SIZE_WINDOW, 320, 240, 0, 0);
+        return 0;
 
     case EFFECT_GET_TAIL_SIZE:
         return 32;

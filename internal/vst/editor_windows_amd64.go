@@ -128,11 +128,7 @@ func (host *instance) SetEditor(open bool) error {
 			return
 		}
 
-		if host.fx.dispatch(14, 0, 0, window, 0) == 0 {
-			started <- errors.New("plugin refused editor")
-			return
-		}
-
+		host.fx.dispatch(14, 0, 0, window, 0)
 		defer host.fx.dispatch(15, 0, 0, 0, 0)
 
 		var rect uintptr

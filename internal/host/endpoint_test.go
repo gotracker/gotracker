@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gotracker/playback/plugin"
@@ -65,12 +66,69 @@ type delayedOutput struct {
 }
 
 func (sink *delayedOutput) Write(event plugin.MIDIEvent) error {
+	return sink.writeCancelable(event, nil)
+}
+
+func (sink *delayedOutput) writeCancelable(event plugin.MIDIEvent, abort <-chan struct{}) error {
 	if len(sink.events) == 0 {
 		close(sink.started)
-		<-sink.resume
+		select {
+		case <-sink.resume:
+		case <-abort:
+			return nil
+		}
 	}
 
 	return sink.recorder.Write(event)
+}
+
+func TestEndpointDrainSysEx(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sink := &delayedOutput{started: make(chan struct{}), resume: make(chan struct{})}
+		port := newEndpoint(sink)
+		dump := make([]byte, 70000)
+		dump[0], dump[len(dump)-1] = 0xf0, 0xf7
+		if err := port.ProcessMIDI([]plugin.MIDIEvent{{SysEx: dump}, short(0xc0, 1, 0)}, 32, 48000, nil); err != nil {
+			t.Fatal(err)
+		}
+
+		<-sink.started
+		time.AfterFunc(23*time.Second, func() { close(sink.resume) })
+		port.SetTransport(plugin.Transport{Transition: plugin.End})
+		if err := port.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		want := [][3]byte{{0xc0, 1, 0}, {0xb0, 123, 0}, {0xb0, 120, 0}, {0xe0, 0, 64}}
+		if sink.closed != 1 || len(sink.events) != len(want)+1 || !bytes.Equal(sink.events[0].SysEx, dump) {
+			t.Fatal("incomplete dump or shutdown", len(sink.events), sink.closed)
+		}
+
+		for index, message := range want {
+			if got := sink.events[index+1].Short; got != message {
+				t.Fatalf("after dump: message %d = %x, want %x",
+					index,
+					got,
+					message)
+			}
+		}
+	})
+}
+
+func TestEndpointCancelSysEx(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sink := &delayedOutput{started: make(chan struct{})}
+		target := &destination{output: sink, channels: 1}
+		port := newEndpoint(&channelOutput{destination: target, channels: 1})
+		if err := port.ProcessMIDI([]plugin.MIDIEvent{{SysEx: []byte{0xf0, 0xf7}}}, 32, 48000, nil); err != nil {
+			t.Fatal(err)
+		}
+
+		<-sink.started
+		if err := port.Close(); err != nil || sink.closed != 1 || len(sink.events) != 0 {
+			t.Fatal("active SysEx not cancelled before close", err, sink.closed)
+		}
+	})
 }
 
 func TestEndpointReopen(t *testing.T) {

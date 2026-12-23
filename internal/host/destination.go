@@ -67,6 +67,10 @@ func (session *Session) acquireOutput(route Route) (Output, error) {
 }
 
 func (output *channelOutput) Write(event plugin.MIDIEvent) error {
+	return output.writeCancelable(event, nil)
+}
+
+func (output *channelOutput) writeCancelable(event plugin.MIDIEvent, abort <-chan struct{}) error {
 	target := output.destination
 	target.mu.Lock()
 	defer target.mu.Unlock()
@@ -74,7 +78,7 @@ func (output *channelOutput) Write(event plugin.MIDIEvent) error {
 		return io.ErrClosedPipe
 	}
 
-	return target.output.Write(event)
+	return writeMIDI(target.output, event, abort)
 }
 
 func (output *channelOutput) Close() error {

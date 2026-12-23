@@ -7,31 +7,29 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"time"
+	"sync/atomic"
 
+	"github.com/gotracker/gotracker/internal/output/device/common"
 	"github.com/jfreymuth/pulse"
 	"github.com/jfreymuth/pulse/proto"
 )
 
 type connection interface {
-	RawRequest(proto.RequestArgs, proto.Reply) error
-	Close()
-}
-
-type playbackStream interface {
-	Running() bool
-	StreamIndex() uint32
+	Request(proto.RequestArgs, proto.Reply) error
 	Close()
 }
 
 type Client struct {
-	pc     connection
-	chmap  proto.ChannelMap
-	strm   playbackStream
-	ch     chan []byte
-	copied chan struct{}
-	check  *time.Ticker
-	r      bytes.Buffer
+	pc                 connection
+	chmap              proto.ChannelMap
+	index              uint32
+	ch                 chan []byte
+	copied             chan struct{}
+	done               <-chan struct{}
+	r                  bytes.Buffer
+	frameBytes, primed int
+	submitted          int64
+	queue              atomic.Pointer[common.FrameQueue]
 }
 
 func speakerMap(channels int) proto.ChannelMap {
@@ -53,53 +51,49 @@ func speakerMap(channels int) proto.ChannelMap {
 }
 
 func New(appName string, sampleRate int, channels int, bitsPerSample int) (*Client, error) {
-	pa := Client{chmap: speakerMap(channels)}
-	if pa.chmap == nil {
-		return nil, fmt.Errorf("unsupported PulseAudio channel count %d", channels)
+	pa := Client{
+		chmap:      speakerMap(channels),
+		frameBytes: channels * bitsPerSample / 8,
 	}
 
-	var r pulse.Reader
+	if pa.chmap == nil {
+		return nil, fmt.Errorf("unsupported PulseAudio channel count %d",
+			channels)
+	}
+
+	var format byte
 	switch bitsPerSample {
 	case 8:
-		r = pulse.NewReader(&pa, proto.FormatUint8)
+		format = proto.FormatUint8
 	case 16:
-		r = pulse.NewReader(&pa, proto.FormatInt16LE)
+		format = proto.FormatInt16LE
+	default:
+		return nil, fmt.Errorf("unsupported PulseAudio sample size %d",
+			bitsPerSample)
 	}
 
-	c, err := pulse.NewClient(pulse.ClientApplicationName(appName))
+	out, err := connect(appName)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("PulseAudio: connect to server: %w",
+			err)
 	}
 
-	pa.pc = c
-
+	pa.pc = out
+	pa.done = out.done
 	pa.ch = make(chan []byte)
 	pa.copied = make(chan struct{})
-
-	strm, err := c.NewPlayback(r,
-		pulse.PlaybackSampleRate(sampleRate),
-		pulse.PlaybackLatency(0.1),
-		pulse.PlaybackChannels(pa.chmap))
-	if err != nil {
-		c.Close()
-		close(pa.ch)
-		return nil, err
+	if err := out.start(&pa, sampleRate, format); err != nil {
+		out.Close()
+		return nil, fmt.Errorf("PulseAudio: %w",
+			err)
 	}
-
-	pa.strm = strm
-	// we need to prime the buffer with empty data, otherwise it'll stall out
-	silence := make([]byte, strm.BufferSizeBytes())
-	if bitsPerSample == 8 {
-		for idx := range silence {
-			silence[idx] = 128
-		}
-	}
-
-	pa.r.Write(silence)
-	strm.Start()
-	pa.check = time.NewTicker(time.Second)
 
 	return &pa, nil
+}
+
+func (pa *Client) TrackPlayback(queue *common.FrameQueue) {
+	queue.Append(nil, pa.primed)
+	pa.queue.Store(queue)
 }
 
 func (pa *Client) Output(ctx context.Context, data []byte) error {
@@ -111,18 +105,14 @@ func (pa *Client) Output(ctx context.Context, data []byte) error {
 }
 
 func (pa *Client) send(ctx context.Context, data []byte) error {
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-pa.check.C:
-			if !pa.strm.Running() {
-				return pulse.ErrConnectionClosed
-			}
-		case pa.ch <- data:
-			<-pa.copied
-			return nil
-		}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-pa.done:
+		return pulse.ErrConnectionClosed
+	case pa.ch <- data:
+		<-pa.copied
+		return nil
 	}
 }
 
@@ -140,7 +130,7 @@ func (pa *Client) Drain(ctx context.Context) error {
 		pa.pc.Close()
 		close(closed)
 	})
-	err := pa.pc.RawRequest(&proto.DrainPlaybackStream{StreamIndex: pa.strm.StreamIndex()}, nil)
+	err := pa.pc.Request(&proto.DrainPlaybackStream{StreamIndex: pa.index}, nil)
 	if !stop() {
 		<-closed
 		pa.pc = nil
@@ -150,33 +140,45 @@ func (pa *Client) Drain(ctx context.Context) error {
 		return ctxErr
 	}
 
-	return err
+	if err != nil {
+		return fmt.Errorf("PulseAudio: drain playback stream: %w",
+			err)
+	}
+
+	return nil
 }
 
 func (pa *Client) Read(p []byte) (int, error) {
-	for pa.r.Len() == 0 {
-		buf, ok := <-pa.ch
-		if !ok {
-			return 0, pulse.EndOfData
-		}
+	if queue := pa.queue.Load(); queue != nil {
+		buffered := max(0, pa.primed*pa.frameBytes-len(p))
+		queue.Advance((pa.submitted - int64(buffered)) / int64(pa.frameBytes))
+	}
 
-		pa.r.Write(buf)
-		pa.copied <- struct{}{}
-		if buf == nil {
-			return 0, pulse.EndOfData
+	for pa.r.Len() == 0 {
+		select {
+		case <-pa.done:
+			return 0, pulse.ErrConnectionClosed
+		case buf, ok := <-pa.ch:
+			if !ok {
+				return 0, pulse.EndOfData
+			}
+
+			pa.r.Write(buf)
+			pa.copied <- struct{}{}
+			if buf == nil {
+				return 0, pulse.EndOfData
+			}
 		}
 	}
 
-	return pa.r.Read(p)
+	count, err := pa.r.Read(p)
+	pa.submitted += int64(count)
+	return count, err
 }
 
 func (pa *Client) Close() error {
-	pa.check.Stop()
+	pa.queue.Store(nil)
 	close(pa.ch)
-	if pa.strm != nil {
-		pa.strm.Close()
-	}
-
 	if pa.pc != nil {
 		pa.pc.Close()
 	}

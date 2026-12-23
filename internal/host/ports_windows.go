@@ -144,6 +144,10 @@ func (winPorts) OpenOutput(id uint32) (Output, error) {
 }
 
 func (port *winOutput) Write(event plugin.MIDIEvent) error {
+	return port.writeCancelable(event, nil)
+}
+
+func (port *winOutput) writeCancelable(event plugin.MIDIEvent, abort <-chan struct{}) error {
 	if port.handle == 0 {
 		return io.ErrClosedPipe
 	}
@@ -163,8 +167,14 @@ func (port *winOutput) Write(event plugin.MIDIEvent) error {
 	}
 
 	if err = buffer.call(longMsg, port.handle); err == nil {
-		timeout := time.Now().Add(2*time.Second + time.Duration(len(event.SysEx))*time.Second/3000)
+		timeout := time.Now().Add(sysExTimeout(event.SysEx))
 		for atomic.LoadUint32(&buffer.header.flags)&1 == 0 {
+			select {
+			case <-abort:
+				return errors.Join(mm(outAPI.reset, port.handle), buffer.release(outAPI, port.handle))
+			default:
+			}
+
 			if time.Now().After(timeout) {
 				err = errors.Join(errors.New("MIDI output timed out"), mm(outAPI.reset, port.handle))
 				break

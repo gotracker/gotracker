@@ -3,6 +3,7 @@ package common
 import (
 	"bytes"
 	"slices"
+	"sync/atomic"
 	"testing"
 
 	"github.com/gotracker/playback/mixing"
@@ -11,6 +12,49 @@ import (
 	"github.com/gotracker/playback/output"
 	"github.com/gotracker/playback/player/render"
 )
+
+func TestBackendFrameQueue(t *testing.T) {
+	var first, second FrameQueue
+	var queued, other atomic.Int64
+	free := NewBuffers(1)
+	buf := <-free
+	buf.SamplesLen = 10
+	buf.Track(&queued)
+	counter := buf.Transfer()
+	first.Append(nil, 2)
+	first.Append(counter, 6)
+	second.Append(counter, 4)
+	buf.Release()
+	buf = <-free
+	buf.SamplesLen = 5
+	buf.Track(&other)
+	second.Append(buf.Transfer(), buf.SamplesLen)
+	buf.Release()
+
+	first.Advance(2)
+	if queued.Load() != 10 || other.Load() != 5 {
+		t.Fatal("source release or silence consumed audio")
+	}
+
+	first.Advance(6)
+	first.Advance(4)
+	if queued.Load() != 6 {
+		t.Fatal("incorrect partial playback", queued.Load())
+	}
+
+	first.Advance(100)
+	first.Reset()
+	second.Advance(6)
+	if queued.Load() != 0 || other.Load() != 3 {
+		t.Fatal("incorrect split playback", queued.Load(), other.Load())
+	}
+
+	second.Reset()
+	second.Reset()
+	if queued.Load() != 0 || other.Load() != 0 {
+		t.Fatal("incorrect cleanup", queued.Load(), other.Load())
+	}
+}
 
 func TestSpeakerBufferOwnership(t *testing.T) {
 	buf := <-NewBuffers(1)

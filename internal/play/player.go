@@ -134,7 +134,12 @@ func (p *Player) SeekBeat(beat float64) error {
 
 func (p *Player) seek(beat float64) error {
 	if host, ok := p.m.(machine.TransportControl); ok {
-		return host.SeekBeat(beat)
+		if err := host.SeekBeat(beat); err != nil {
+			return err
+		}
+
+		p.draining, p.drained = false, 0
+		return nil
 	}
 
 	return errors.New("player does not support seeking")
@@ -311,7 +316,12 @@ func (p *Player) update(delta time.Duration) error {
 				return nil
 			}
 
-			ready, err := p.session.Ready(p.m.(machine.TransportControl), time.Now())
+			control := p.m.(machine.TransportControl)
+			if p.draining {
+				control = playerTransport{TransportControl: control, player: p}
+			}
+
+			ready, err := p.session.Ready(control, time.Now())
 			if err != nil || !ready {
 				return err
 			}

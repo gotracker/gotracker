@@ -14,6 +14,29 @@ type Output interface {
 	Write(plugin.MIDIEvent) error
 }
 
+func writeMIDI(output Output, event plugin.MIDIEvent, abort <-chan struct{}) error {
+	select {
+	case <-abort:
+		return nil
+	default:
+	}
+
+	if writer, ok := output.(interface {
+		writeCancelable(plugin.MIDIEvent, <-chan struct{}) error
+	}); ok {
+		return writer.writeCancelable(event, abort)
+	}
+	return output.Write(event)
+}
+
+func sysExTimeout(data []byte) time.Duration {
+	if len(data) == 0 {
+		return 0
+	}
+
+	return 2*time.Second + time.Duration(len(data))*time.Second/3000
+}
+
 type Receiver func(plugin.MIDIEvent, time.Time)
 
 type Ports interface {

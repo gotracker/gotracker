@@ -69,6 +69,9 @@ func (d *pulseaudioDevice) PlayWithCtx(ctx context.Context, in <-chan *deviceCom
 		return errors.New("invalid pan mixer - check channel count")
 	}
 
+	var queue deviceCommon.FrameQueue
+	defer queue.Reset()
+	d.pa.TrackPlayback(&queue)
 	for {
 		select {
 		case <-ctx.Done():
@@ -78,6 +81,7 @@ func (d *pulseaudioDevice) PlayWithCtx(ctx context.Context, in <-chan *deviceCom
 				return d.pa.Drain(ctx)
 			}
 
+			queue.Append(row.Transfer(), row.SamplesLen)
 			err := d.pa.Output(ctx, row.PCM(d.mix.Channels, d.sampFmt))
 			metadata := row.Row
 			row.Release()
@@ -97,6 +101,7 @@ func (d *pulseaudioDevice) Close() error {
 	if d.pa != nil {
 		return d.pa.Close()
 	}
+
 	return nil
 }
 

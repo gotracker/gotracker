@@ -266,6 +266,43 @@ func TestJACKDeliveryTiming(t *testing.T) {
 	})
 }
 
+func TestJACKCloseHeldEvent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := &jackClient{rate: 48000, output: make(chan scheduled, 1)}
+		start := time.Now()
+		off := short(0x80, 60, 0)
+		if err := client.writeScheduled(scheduled{start.Add(5 * time.Millisecond), off}); err != nil {
+			t.Fatal(err)
+		}
+
+		if client.Write(off) == nil {
+			t.Fatal("expected a full queue")
+		}
+
+		var channels [2][]float32
+		var sent [][3]byte
+		write := func(offset int, event plugin.MIDIEvent) bool {
+			sent = append(sent, event.Short)
+			return true
+		}
+
+		client.cycle(start, 96, channels, channels, write)
+		closed := make(chan error, 1)
+		go func() { closed <- client.Close() }()
+		synctest.Wait()
+		select {
+		case err := <-closed:
+			t.Fatal("closed before note-off", err)
+		default:
+		}
+
+		client.cycle(start.Add(4*time.Millisecond), 96, channels, channels, write)
+		if err := <-closed; err != nil || !slices.Equal(sent, [][3]byte{off.Short}) {
+			t.Fatal(err, sent)
+		}
+	})
+}
+
 func TestJACKCycle(t *testing.T) {
 	client := jackClient{
 		rate:   48000,
@@ -273,8 +310,14 @@ func TestJACKCycle(t *testing.T) {
 	}
 
 	now := time.Unix(0, 0)
-	client.output <- scheduled{now.Add(time.Millisecond), short(0x90, 60, 127)}
-	client.output <- scheduled{now.Add(3 * time.Millisecond), short(0x80, 60, 0)}
+	if err := client.writeScheduled(scheduled{now.Add(time.Millisecond), short(0x90, 60, 127)}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := client.writeScheduled(scheduled{now.Add(3 * time.Millisecond), short(0x80, 60, 0)}); err != nil {
+		t.Fatal(err)
+	}
+
 	var offsets []int
 	write := func(offset int, event plugin.MIDIEvent) bool {
 		offsets = append(offsets, offset)

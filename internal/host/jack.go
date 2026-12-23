@@ -60,13 +60,13 @@ func JACKPorts(config JACKConfig) ([]string, error) {
 }
 
 type jackClient struct {
-	stream *Stream
-	input  Receiver
-	output chan scheduled
-	next   scheduled
-	rate   int
-	lost   atomic.Bool
-	cycles atomic.Uint64
+	stream  *Stream
+	input   Receiver
+	output  chan scheduled
+	next    scheduled
+	rate    int
+	lost    atomic.Bool
+	pending atomic.Int32
 }
 
 func (client *jackClient) disconnect() {
@@ -85,29 +85,28 @@ func (client *jackClient) writeScheduled(item scheduled) error {
 		return io.ErrClosedPipe
 	}
 
+	client.pending.Add(1)
 	select {
 	case client.output <- item:
 		return nil
 	default:
+		client.pending.Add(-1)
 		return errors.New("JACK MIDI queue full")
 	}
 }
 
 func (client *jackClient) Close() error {
-	if client.lost.Load() {
-		return io.ErrClosedPipe
+	deadline := time.Now().Add(250 * time.Millisecond)
+	for client.pending.Load() != 0 && !client.lost.Load() {
+		if time.Now().After(deadline) {
+			return errors.New("JACK did not drain")
+		}
+
+		time.Sleep(time.Millisecond)
 	}
 
-	if len(client.output) > 0 {
-		start := client.cycles.Load()
-		deadline := time.Now().Add(250 * time.Millisecond)
-		for client.cycles.Load() < start+2 && !client.lost.Load() {
-			if time.Now().After(deadline) {
-				return errors.New("JACK did not drain")
-			}
-
-			time.Sleep(time.Millisecond)
-		}
+	if client.lost.Load() {
+		return io.ErrClosedPipe
 	}
 
 	return nil
@@ -121,7 +120,6 @@ func (client *jackClient) OpenAudio(route AudioRoute, stream *Stream) (io.Closer
 func (client *jackClient) ListAudio(bool) ([]string, error) { return nil, nil }
 
 func (client *jackClient) cycle(start time.Time, frames int, inputs, outputs [2][]float32, write func(int, plugin.MIDIEvent) bool) {
-	defer client.cycles.Add(1)
 	if client.stream != nil {
 		for frame := range frames {
 			if inputs[0] != nil {
@@ -160,6 +158,7 @@ func (client *jackClient) cycle(start time.Time, frames int, inputs, outputs [2]
 		}
 
 		client.next = scheduled{}
+		client.pending.Add(-1)
 	}
 }
 

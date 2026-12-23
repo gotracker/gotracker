@@ -8,5 +8,6 @@ type Settings struct {
 	BitsPerSample    int    `pflag:"bits-per-sample" env:"bits_per_sample" pf:"b" usage:"bits per sample"`
 	StereoSeparation int    `pflag:"stereo-separation" env:"stereo_separation" pf:"S" usage:"stereo separation (0-100)"`
 	Filepath         string `pflag:"output-file" env:"-" pf:"f" usage:"output filepath"`
+	WAVFormatEx      bool   `pflag:"wav-format-ex" env:"wav_format_ex" usage:"write an 18-byte WAVEFORMATEX PCM format chunk"`
 	OnRowOutput      WrittenCallback
 }

@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 
 	"github.com/mewkiz/flac"
@@ -27,6 +28,23 @@ type fileFlac struct {
 }
 
 func newFileFlacDevice(settings deviceCommon.Settings) (File, error) {
+	if err := validateFileSettings(settings); err != nil {
+		return nil, err
+	}
+
+	rate := settings.SamplesPerSecond
+	if rate > 655350 || (rate > 65535 && rate%10 != 0) {
+		return nil, fmt.Errorf("unsupported FLAC frame sample rate %d Hz",
+			rate)
+	}
+
+	switch settings.BitsPerSample {
+	case 8, 16, 24:
+	default:
+		return nil, fmt.Errorf("unsupported FLAC bit depth %d: expected 8, 16 or 24",
+			settings.BitsPerSample)
+	}
+
 	fd := fileFlac{
 		mix: mixing.Mixer{
 			Channels: settings.Channels,
@@ -70,11 +88,6 @@ func (d *fileFlac) PlayWithCtx(ctx context.Context, in <-chan *deviceCommon.Buff
 		return err
 	}
 
-	panmixer := mixing.GetPanMixer(d.mix.Channels)
-	if panmixer == nil {
-		return errors.New("invalid pan mixer - check channel count")
-	}
-
 	var channels frame.Channels
 	switch d.mix.Channels {
 	case 1:
@@ -83,6 +96,10 @@ func (d *fileFlac) PlayWithCtx(ctx context.Context, in <-chan *deviceCommon.Buff
 		channels = frame.ChannelsLR
 	case 4:
 		channels = frame.ChannelsLRLsRs
+	case 6:
+		channels = frame.ChannelsLRCLfeLsRs
+	case 8:
+		channels = frame.ChannelsLRCLfeLsRsSlSr
 	}
 
 	subframes := make([]*frame.Subframe, d.mix.Channels)
@@ -109,7 +126,7 @@ func (d *fileFlac) PlayWithCtx(ctx context.Context, in <-chan *deviceCommon.Buff
 				continue
 			}
 
-			mixedData := row.Ints(panmixer.NumChannels(), d.bitsPerSample)
+			mixedData := row.Ints(d.mix.Channels, d.bitsPerSample)
 			for idx, subframe := range subframes {
 				*subframe = frame.Subframe{
 					SubHeader: frame.SubHeader{

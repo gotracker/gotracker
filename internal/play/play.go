@@ -4,24 +4,29 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	progressBar "github.com/cheggaaa/pb"
 
 	"github.com/gotracker/gotracker/internal/feature"
+	"github.com/gotracker/gotracker/internal/host"
 	"github.com/gotracker/gotracker/internal/logging"
 	"github.com/gotracker/gotracker/internal/output"
+	"github.com/gotracker/gotracker/internal/output/device"
 	deviceCommon "github.com/gotracker/gotracker/internal/output/device/common"
 	"github.com/gotracker/gotracker/internal/playlist"
 	"github.com/gotracker/playback/format"
-	itFeature "github.com/gotracker/playback/format/it/feature"
+	"github.com/gotracker/playback/format/it"
 	"github.com/gotracker/playback/mixing"
+	"github.com/gotracker/playback/mixing/volume"
 	playbackOutput "github.com/gotracker/playback/output"
 	playbackFeature "github.com/gotracker/playback/player/feature"
 	"github.com/gotracker/playback/player/machine"
 	"github.com/gotracker/playback/player/machine/settings"
 	"github.com/gotracker/playback/player/render"
 	"github.com/gotracker/playback/player/sampler"
+	"github.com/gotracker/playback/plugin"
 	"github.com/gotracker/playback/song"
 	"github.com/gotracker/playback/tracing"
 )
@@ -60,13 +65,36 @@ func Playlist(pl *playlist.Playlist, features []playbackFeature.Feature, setting
 		}
 	}
 
+	var profile *host.Profile
+	if settings.Routes != "" || settings.Profile != "" || settings.RecordLive || settings.StrictRoutes {
+		profiles, err := host.ReadProfiles(settings.Routes)
+		if err != nil {
+			return false, err
+		}
+
+		selected, ok := profiles[settings.Profile]
+		if !ok || settings.Profile == "" {
+			return false, fmt.Errorf("missing route profile %q", settings.Profile)
+		}
+
+		selected.Strict = selected.Strict || settings.StrictRoutes
+		profile = &selected
+	}
+
 	waveOut, deviceFeatures, err := output.CreateOutputDevice(*outCfg)
 	if err != nil {
 		return false, err
 	}
+
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
 	r := newRenderer(ctx, settings.NumPremixBuffers)
+	r.offline = device.GetKind(waveOut) == deviceCommon.KindFile && !settings.RecordLive
+	if profile != nil {
+		r.profile = profile
+		r.report = func(message string) { logger.Println(message) }
+	}
+
 	deviceDone := make(chan error, 1)
 	go func() {
 		err := waveOut.Play(r.outBufs)
@@ -89,11 +117,16 @@ func Playlist(pl *playlist.Playlist, features []playbackFeature.Feature, setting
 		logger.Printf("Order Looping Enabled: %v\n", m.CanOrderLoop())
 		logger.Printf("Song: %s\n", m.GetName())
 
+		if r.session != nil && !r.offline {
+			tickInterval = time.Millisecond
+		}
+
 		p, err := NewPlayer(ctx, tickInterval)
 		if err != nil {
 			return err
 		}
 
+		p.session = r.session
 		if err := p.Play(m, out, tracer); err != nil {
 			return err
 		}
@@ -139,7 +172,17 @@ func getFeatureByType[T playbackFeature.Feature](features []playbackFeature.Feat
 	return empty, false
 }
 
+type queueAwareWorkers interface {
+	SetPlaybackQueue(func() int64)
+}
+
 type renderer struct {
+	profile               *host.Profile
+	session               *host.Session
+	offline               bool
+	report                func(string)
+	queued                atomic.Int64
+	configure             func(*settings.UserSettings, song.Data) error
 	playedAtLeastOneEntry bool
 	ctx                   context.Context
 	free                  <-chan *deviceCommon.Buffer
@@ -162,14 +205,28 @@ func (p *renderer) acquire() *deviceCommon.Buffer {
 	}
 }
 
-func (p *renderer) newSampler(cfg *deviceCommon.Settings, disableBlocks bool) *sampler.Sampler {
+func (p *renderer) newSampler(cfg *deviceCommon.Settings, disableBlocks bool, profile PlaybackProfile) *sampler.Sampler {
 	out := sampler.NewSampler(cfg.SamplesPerSecond, cfg.Channels, float32(cfg.StereoSeparation)/100, nil)
+	if p.offline {
+		out.RenderPeriodFrames = out.SampleRate / 20
+	}
+
 	out.Mixer().DisableBlockVoices = disableBlocks
-	if cfg.Channels == 2 {
+	if len(profile.Cards) > 1 || cfg.Channels > 4 || profile.Layout == "headphones" {
+		out.Headphones, out.BassFeed = profile.Layout == "headphones", profile.BassFeed
+		out.OnSpeakers = func(row render.RowRender, samples []volume.Volume) {
+			if buf := p.acquire(); buf != nil {
+				buf.Speakers(row, samples, cfg.Channels)
+				buf.Track(&p.queued)
+				p.outBufs <- buf
+			}
+		}
+	} else if cfg.Channels == 2 {
 		out.Stereo = &mixing.StereoMixer{DisableBlockVoices: disableBlocks}
 		out.OnStereo = func(row render.RowRender, bus *mixing.StereoMixer) {
 			if buf := p.acquire(); buf != nil {
 				buf.Stereo(row, bus)
+				buf.Track(&p.queued)
 				p.outBufs <- buf
 			}
 		}
@@ -178,10 +235,12 @@ func (p *renderer) newSampler(cfg *deviceCommon.Settings, disableBlocks bool) *s
 		out.OnGenerate = func(data *playbackOutput.PremixData) {
 			if buf := p.acquire(); buf != nil {
 				buf.Premix(data)
+				buf.Track(&p.queued)
 				p.outBufs <- buf
 			}
 		}
 	}
+
 	return out
 }
 
@@ -197,12 +256,15 @@ func (p *renderer) renderSongs(pl *playlist.Playlist, features []playbackFeature
 		}
 	}
 
-	canPossiblyLoop := true
+	canPossiblyLoop := !p.offline
 	if setting, ok := getFeatureByType[playbackFeature.SongLoop](features); ok {
-		canPossiblyLoop = (setting.Count != 0)
+		canPossiblyLoop = canPossiblyLoop && setting.Count != 0
 	}
 
-	out := p.newSampler(outCfg, renderSettings.DisableBlockVoices)
+	out := p.newSampler(outCfg, renderSettings.DisableBlockVoices, renderSettings.Playback)
+	if slides := renderSettings.Playback.LinearSlides; slides.IsSet() {
+		features = append([]playbackFeature.Feature{playbackFeature.QuirksMode{LinearSlides: slides}}, features...)
+	}
 
 	var us settings.UserSettings
 
@@ -217,7 +279,7 @@ func (p *renderer) renderSongs(pl *playlist.Playlist, features []playbackFeature
 
 	defer us.CloseTracing()
 
-	if count := renderSettings.renderWorkers(); count > 1 && us.Tracer == nil {
+	if count := renderSettings.renderWorkers(); count > 1 && us.Tracer == nil && out.OnSpeakers == nil {
 		const batchVoices = 96
 		const maxTick = 100 * time.Millisecond
 		frames := out.SampleRate / int(time.Second/maxTick)
@@ -237,6 +299,7 @@ playlistLoop:
 		if entry == nil {
 			continue
 		}
+
 		songData, songFmt, err := format.Load(entry.Filepath, features...)
 		if err != nil {
 			return fmt.Errorf("could not create song state: %w", err)
@@ -266,36 +329,100 @@ playlistLoop:
 			cfg = append(cfg, playbackFeature.SetDefaultBPM{BPM: bpm})
 		}
 
-		var loopCount int
-		if canPossiblyLoop {
-			if l, ok := entry.Loop.Count.Get(); ok {
-				loopCount = l
-			}
+		loopCount, _ := entry.Loop.Count.Get()
+		if !canPossiblyLoop {
+			loopCount = 0
 		}
-		cfg = append(cfg,
-			playbackFeature.SongLoop{Count: loopCount},
-			itFeature.LongChannelOutput{Enabled: renderSettings.ITLongChannelOutput},
-			itFeature.NewNoteActions{Enabled: renderSettings.ITEnableNNA})
 
-		us.Reset()
+		cfg = append(cfg, playbackFeature.SongLoop{Count: loopCount})
+
+		renderSettings.Playback.resetPlayback(&us)
+		us.SkipRowText = p.offline
+		if songFmt == it.IT {
+			us.LongChannelOutput = false
+		}
+
 		if songFmt != nil {
 			if err := songFmt.ConvertFeaturesToSettings(&us, cfg); err != nil {
-				return fmt.Errorf("could not configure playback settings: %w", err)
+				return fmt.Errorf("could not configure playback settings: %w",
+					err)
 			}
 		}
 
-		us.CubicInterpolation = renderSettings.CubicInterpolation
+		renderSettings.Playback.apply(&us)
+		if songFmt == it.IT {
+			renderSettings.Playback.applyIT(&us)
+		}
+
+		us.Transport.QueuedFrames = p.queued.Load
+		if p.configure != nil {
+			if err := p.configure(&us, songData); err != nil {
+				return err
+			}
+		}
+
+		if p.profile != nil {
+			p.session = &host.Session{
+				Profile: *p.profile,
+				Offline: p.offline,
+				Report:  p.report,
+				Rate:    out.SampleRate,
+			}
+
+			applyOverride(&p.session.Profile.LegacyPPQ, renderSettings.Playback.LegacyPPQ)
+			if err := p.session.Configure(&us); err != nil {
+				return errors.Join(err, p.session.Close())
+			}
+		}
+
+		if out.Workers != nil && !p.offline {
+			if live, ok := any(out.Workers).(queueAwareWorkers); ok {
+				live.SetPlaybackQueue(us.Transport.QueuedFrames)
+			}
+		}
+
 		playback, err := machine.NewMachine(songData, us)
 		if err != nil {
-			return fmt.Errorf("could not create playback machine: %w", err)
+			if p.session != nil {
+				err = errors.Join(err, p.session.Close())
+			}
+
+			return fmt.Errorf("could not create playback machine: %w",
+				err)
 		}
 
 		p.song++
 		p.orders = playback.GetNumOrders()
-		if err = startPlayingCB(playback, outCfg, out, tickInterval, us.Tracer); err != nil {
+		err = startPlayingCB(playback, outCfg, out, tickInterval, us.Tracer)
+		if err == nil && p.ctx.Err() == nil {
+			notify(playback, plugin.End)
+		} else {
+			notify(playback, plugin.Stop)
+		}
+
+		var closeErr error
+		if closer, ok := playback.(interface{ Close() error }); ok {
+			closeErr = closer.Close()
+		}
+
+		if p.session != nil {
+			closeErr = errors.Join(closeErr, p.session.Close())
+			p.session = nil
+		}
+
+		if closeErr != nil {
+			return errors.Join(err, closeErr)
+		}
+
+		if err != nil && p.profile != nil && p.profile.Strict {
+			return err
+		}
+
+		if err != nil || p.ctx.Err() != nil {
 			if p.ctx.Err() != nil {
 				return context.Cause(p.ctx)
 			}
+
 			continue
 		}
 
@@ -304,7 +431,7 @@ playlistLoop:
 		p.playedAtLeastOneEntry = true
 	}
 
-	if pl.IsLooping() {
+	if canPossiblyLoop && pl.IsLooping() {
 		goto playlistLoop
 	}
 

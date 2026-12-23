@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	deviceCommon "github.com/gotracker/gotracker/internal/output/device/common"
@@ -42,6 +43,8 @@ type winmmRow struct {
 }
 
 type winmmBlock struct {
+	queued *atomic.Int64
+	frames int64
 	pcm    []byte
 	rows   []winmmRow
 	header *winmm.WaveOutData
@@ -165,7 +168,7 @@ func (d *winmmDevice) Play(in <-chan *deviceCommon.Buffer) error {
 
 // PlayWithCtx starts the wave output device playing
 func (d *winmmDevice) PlayWithCtx(ctx context.Context, in <-chan *deviceCommon.Buffer) error {
-	if mixing.GetPanMixer(d.mix.Channels) == nil {
+	if mixing.SpeakerMask(d.mix.Channels) == 0 {
 		return errors.New("invalid pan mixer - check channel count")
 	}
 
@@ -207,7 +210,14 @@ func (d *winmmDevice) PlayWithCtx(ctx context.Context, in <-chan *deviceCommon.B
 	for block := range ready {
 		start := time.Now()
 		rows := block.rows
+		var consumed int64
 		for block.header != nil && !d.waveout.IsHeaderFinished(block.header) {
+			if block.queued != nil {
+				played := min(block.frames, int64(time.Since(start))*int64(d.sampleRate)/int64(time.Second))
+				block.queued.Add(consumed - played)
+				consumed = played
+			}
+
 			for len(rows) > 0 && time.Since(start) >= rows[0].offset {
 				notifications.enqueue(rows[0].row)
 				rows = rows[1:]
@@ -218,6 +228,11 @@ func (d *winmmDevice) PlayWithCtx(ctx context.Context, in <-chan *deviceCommon.B
 
 		for _, pending := range rows {
 			notifications.enqueue(pending.row)
+		}
+
+		if block.queued != nil {
+			block.queued.Add(consumed - block.frames)
+			block.queued, block.frames = nil, 0
 		}
 
 		clear(block.rows)
@@ -261,6 +276,11 @@ func (d *winmmDevice) submitBlocks(ctx context.Context, in <-chan *deviceCommon.
 
 				block.pcm = append(block.pcm, buf.PCM(d.mix.Channels, d.sampFmt)...)
 				frames += buf.SamplesLen
+				if counter := buf.Transfer(); counter != nil {
+					block.queued = counter
+					block.frames += int64(buf.SamplesLen)
+				}
+
 				buf.Release()
 			}
 		}

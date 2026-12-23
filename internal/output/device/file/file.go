@@ -2,8 +2,10 @@ package file
 
 import (
 	"context"
+	"fmt"
 
 	deviceCommon "github.com/gotracker/gotracker/internal/output/device/common"
+	"github.com/gotracker/playback/mixing"
 )
 
 var (
@@ -23,4 +25,18 @@ type File interface {
 func GetFileDevice(extension string) (FileFactory, bool) {
 	factory, ok := fileDeviceMap[extension]
 	return factory, ok
+}
+
+func validateFileSettings(settings deviceCommon.Settings) error {
+	if mixing.SpeakerMask(settings.Channels) == 0 {
+		return fmt.Errorf("unsupported channel count %d: expected 1, 2, 4, 6 or 8",
+			settings.Channels)
+	}
+
+	if settings.SamplesPerSecond <= 0 {
+		return fmt.Errorf("invalid sample rate %d",
+			settings.SamplesPerSecond)
+	}
+
+	return nil
 }

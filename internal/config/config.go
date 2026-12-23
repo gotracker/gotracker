@@ -13,6 +13,8 @@ var StandardOverlays = []Overlay{UserEnvFile, EnvFile, Environment, PFlags}
 type Config[T any] struct {
 	Values T
 	order  []Overlay
+	env    map[string]int
+	level  int
 }
 
 func NewConfig[T any](d T) *Config[T] {
@@ -42,11 +44,33 @@ func (c *Config[T]) Get() *T {
 	return &c.Values
 }
 
+func (c *Config[T]) markEnv(name string) {
+	if c.env == nil {
+		c.env = make(map[string]int)
+	}
+
+	c.env[name] = c.level
+}
+
+func (c *Config[T]) Overridden(flags *pflag.FlagSet, name string) bool {
+	return c.OverridePriority(flags, name) != 0
+}
+
+func (c *Config[T]) OverridePriority(flags *pflag.FlagSet, name string) int {
+	if flags.Changed(name) {
+		return c.level + 1
+	}
+
+	return c.env[name]
+}
+
 func (c *Config[T]) Update(param any) error {
 	for _, o := range c.order {
 		if !o.Wants(param) {
 			continue
 		}
+
+		c.level++
 		if err := o.Update(c, param); err != nil {
 			return err
 		}
@@ -75,7 +99,8 @@ func (c *Config[T]) StringVar(pf *pflag.FlagSet, name, fieldname, usage string) 
 func getField[TValue, T any](c *Config[T], fieldname string) (*TValue, error) {
 	v := reflect.ValueOf(&c.Values).Elem()
 	if v.Kind() != reflect.Struct {
-		return nil, fmt.Errorf("config is not struct - got %T", c.Values)
+		return nil, fmt.Errorf("config is not struct - got %T",
+			c.Values)
 	}
 
 	var foundField bool
@@ -87,16 +112,21 @@ func getField[TValue, T any](c *Config[T], fieldname string) (*TValue, error) {
 		return false
 	})
 	if !foundField {
-		return nil, fmt.Errorf("could not find field %q in struct", fieldname)
+		return nil, fmt.Errorf("could not find field %q in struct",
+			fieldname)
 	}
 
 	if !fv.CanInterface() {
-		return nil, fmt.Errorf("could not interface field %q", fieldname)
+		return nil, fmt.Errorf("could not interface field %q",
+			fieldname)
 	}
 
 	var tv TValue
 	if fv.Type() != reflect.TypeOf(tv) {
-		return nil, fmt.Errorf("type of %q is not %T - got %T", fieldname, tv, fv.Interface())
+		return nil, fmt.Errorf("type of %q is not %T - got %T",
+			fieldname,
+			tv,
+			fv.Interface())
 	}
 
 	addr := fv.Addr().Interface()

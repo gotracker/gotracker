@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/gotracker/gotracker/internal/host"
 	"github.com/gotracker/playback/player/machine"
+	"github.com/gotracker/playback/player/render"
 	"github.com/gotracker/playback/player/sampler"
+	"github.com/gotracker/playback/plugin"
 	"github.com/gotracker/playback/song"
 	"github.com/gotracker/playback/tracing"
 )
@@ -28,15 +31,20 @@ const (
 	playerOperationResume
 	playerOperationPause
 	playerOperationStop
+	playerOperationSeek
 )
 
 type playerOp struct {
+	beat     float64
 	op       playerOperation
 	response func(err error)
 }
 
 // Player is a player of fine tracked musics
 type Player struct {
+	draining       bool
+	drained        int
+	session        *host.Session
 	ctx            context.Context
 	cancel         context.CancelCauseFunc
 	state          playerState
@@ -90,6 +98,7 @@ func NewPlayer(ctx context.Context, tickInterval time.Duration) (*Player, error)
 		if err == nil {
 			err = song.ErrStopSong
 		}
+
 		p.state = playerStateStopped
 		p.cancel(err)
 	}()
@@ -109,10 +118,42 @@ func (p *Player) Play(m machine.MachineTicker, out *sampler.Sampler, tracer trac
 	return p.enqueueAndAwaitResponse(playerOperationPlay)
 }
 
+func notify(player machine.MachineTicker, change plugin.Transition) {
+	if host, ok := player.(machine.TransportControl); ok {
+		host.NotifyTransport(change)
+	}
+}
+
+func (p *Player) Pause() error  { return p.enqueueAndAwaitResponse(playerOperationPause) }
+func (p *Player) Resume() error { return p.enqueueAndAwaitResponse(playerOperationResume) }
+func (p *Player) Stop() error   { return p.enqueueAndAwaitResponse(playerOperationStop) }
+
+func (p *Player) SeekBeat(beat float64) error {
+	return p.submit(playerOp{op: playerOperationSeek, beat: beat})
+}
+
+func (p *Player) seek(beat float64) error {
+	if host, ok := p.m.(machine.TransportControl); ok {
+		if err := host.SeekBeat(beat); err != nil {
+			return err
+		}
+
+		p.draining, p.drained = false, 0
+		return nil
+	}
+
+	return errors.New("player does not support seeking")
+}
+
 func (p *Player) enqueueAndAwaitResponse(op playerOperation) error {
+	return p.submit(playerOp{op: op})
+}
+
+func (p *Player) submit(op playerOp) error {
 	result := make(chan error, 1)
+	op.response = func(err error) { result <- err }
 	select {
-	case p.opCh <- playerOp{op: op, response: func(err error) { result <- err }}:
+	case p.opCh <- op:
 	case <-p.done:
 		return p.WaitUntilDone()
 	}
@@ -202,10 +243,14 @@ func (p *Player) runStatePaused() error {
 			// eat it if we're already paused.
 			op.response(nil)
 		case playerOperationResume:
+			notify(p.m, plugin.Resume)
 			op.response(nil)
 			p.lastUpdateTime = time.Now()
 			p.state = playerStatePlaying
+		case playerOperationSeek:
+			op.response(p.seek(op.beat))
 		case playerOperationStop:
+			notify(p.m, plugin.Stop)
 			op.response(nil)
 			return song.ErrStopSong
 		default:
@@ -225,19 +270,25 @@ func (p *Player) runStatePlaying() error {
 		case playerOperationPlay:
 			op.response(errors.New("already playing"))
 		case playerOperationPause:
+			notify(p.m, plugin.Pause)
 			op.response(nil)
 			p.state = playerStatePaused
+			return nil
+		case playerOperationSeek:
+			op.response(p.seek(op.beat))
 			return nil
 		case playerOperationResume:
 			// eat it if we're already playing.
 			op.response(nil)
 		case playerOperationStop:
+			notify(p.m, plugin.Stop)
 			op.response(nil)
 			return song.ErrStopSong
 		default:
 			op.response(fmt.Errorf("unhandled player operation while playing: %d", op.op))
 			return song.ErrStopSong
 		}
+
 	case <-p.tickerCh:
 		if p.ticker == nil {
 			// give ourselves something to hit the next time through
@@ -260,6 +311,22 @@ func (p *Player) update(delta time.Duration) error {
 	firstSet := false
 
 	for !firstSet || remaining < first {
+		if p.session != nil && !p.session.Offline {
+			if firstSet {
+				return nil
+			}
+
+			control := p.m.(machine.TransportControl)
+			if p.draining {
+				control = playerTransport{TransportControl: control, player: p}
+			}
+
+			ready, err := p.session.Ready(control, time.Now())
+			if err != nil || !ready {
+				return err
+			}
+		}
+
 		if err := p.ctx.Err(); err != nil {
 			return err
 		}
@@ -272,10 +339,50 @@ func (p *Player) update(delta time.Duration) error {
 			}()
 
 			start := time.Now()
-			if err := p.m.Advance(); err != nil {
-				return err
+			if !p.draining {
+				if err := p.m.Advance(); err != nil {
+					if p.session == nil || !errors.Is(err, song.ErrStopSong) || p.s == nil {
+						return err
+					}
+
+					if p.s.OnSpeakers == nil && (p.s.Stereo == nil || p.s.OnStereo == nil) {
+						return err
+					}
+
+					p.draining = true
+				}
 			}
-			if p.s != nil {
+
+			if p.draining && p.drained >= 60*p.s.SampleRate {
+				return song.ErrStopSong
+			}
+
+			if p.draining && p.s.OnSpeakers != nil {
+				drainer, ok := p.m.(interface {
+					DrainSpeakers(*sampler.Sampler) (int, error)
+				})
+				if !ok {
+					return song.ErrStopSong
+				}
+
+				frames, err := drainer.DrainSpeakers(p.s)
+				if err != nil {
+					return err
+				}
+
+				if frames == 0 {
+					return song.ErrStopSong
+				}
+
+				p.drained += frames
+			} else if p.draining {
+				if !p.s.Stereo.Drain() {
+					return song.ErrStopSong
+				}
+
+				p.drained += len(p.s.Stereo.Frames)
+				p.s.OnStereo(render.RowRender{}, p.s.Stereo)
+			} else if p.s != nil {
 				if err := p.m.Render(p.s); err != nil {
 					return err
 				}

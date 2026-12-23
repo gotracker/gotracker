@@ -5,17 +5,37 @@ package pulseaudio
 import (
 	"bytes"
 	"context"
+	"errors"
+	"net"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
-	"time"
 
+	"github.com/gotracker/gotracker/internal/output/device/common"
 	"github.com/jfreymuth/pulse"
 	"github.com/jfreymuth/pulse/proto"
 )
 
+func TestSpeakerMap(t *testing.T) {
+	for channels, want := range map[int][]byte{1: {0}, 2: {1, 2}, 4: {1, 2, 5, 6}, 6: {1, 2, 3, 7, 5, 6}, 8: {1, 2, 3, 7, 5, 6, 10, 11}} {
+		got := speakerMap(channels)
+		if len(got) != channels {
+			t.Fatalf("missing speaker map: %d",
+				channels)
+		}
+
+		for lane := range want {
+			if byte(got[lane]) != want[lane] {
+				t.Fatalf("unexpected channel order for %d speakers: %v",
+					channels,
+					got)
+			}
+		}
+	}
+}
+
 func TestOutputOwnership(t *testing.T) {
-	client := Client{ch: make(chan []byte), copied: make(chan struct{}), check: time.NewTicker(time.Hour)}
-	defer client.check.Stop()
+	client := Client{ch: make(chan []byte), copied: make(chan struct{})}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	data := []byte{1, 2, 3, 4, 5, 6}
@@ -63,18 +83,87 @@ type testServer struct {
 	reply   chan error
 }
 
-func (*testServer) Running() bool       { return true }
-func (*testServer) StreamIndex() uint32 { return 42 }
-
 func (server *testServer) Close() {
 	if server.reply != nil {
 		close(server.reply)
 	}
 }
 
-func (server *testServer) RawRequest(req proto.RequestArgs, _ proto.Reply) error {
+func (server *testServer) Request(req proto.RequestArgs, _ proto.Reply) error {
 	server.request = req
 	return <-server.reply
+}
+
+func TestPlaybackRefills(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		conn, server := net.Pipe()
+		defer server.Close()
+		out := &stream{conn: conn, ready: make(chan struct{}, 1), done: make(chan struct{})}
+		client := Client{
+			pc:         out,
+			done:       out.done,
+			ch:         make(chan []byte),
+			copied:     make(chan struct{}),
+			frameBytes: 4,
+			primed:     4,
+		}
+
+		out.playback = &client
+		out.submitted.Store(16)
+		out.Open(out)
+		defer client.Close()
+		var queue common.FrameQueue
+		client.TrackPlayback(&queue)
+		var queued atomic.Int64
+		writeRow := func(pcm string) {
+			t.Helper()
+			frames := len(pcm) / client.frameBytes
+			queued.Add(int64(frames))
+			queue.Append(&queued, frames)
+			if err := client.Output(t.Context(), []byte(pcm)); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		checkPacket := func(want string, frames int64) {
+			t.Helper()
+			got := string(readPacket(t, server, client.index))
+			synctest.Wait()
+			if got != want || queued.Load() != frames {
+				t.Fatalf("packet %q, queued %d; want %q, queued %d",
+					got,
+					queued.Load(),
+					want,
+					frames)
+			}
+		}
+
+		out.notify(&proto.Request{Length: 16})
+		out.notify(&proto.Request{Length: 8})
+		go out.run(make([]byte, 16))
+		writeRow("abcdefghijklmnopqrstuvwx")
+		checkPacket("abcdefghijklmnop", 6)
+		checkPacket("qrstuvwx", 6)
+
+		out.notify(&proto.Request{Length: 16})
+		synctest.Wait()
+		if queued.Load() != 2 {
+			t.Fatalf("four-frame refill: queued %d, want 2",
+				queued.Load())
+		}
+
+		writeRow("12345678")
+		checkPacket("12345678", 4)
+		writeRow("ABCDEFGH")
+		checkPacket("ABCDEFGH", 6)
+
+		out.notify(&proto.Request{Length: 24})
+		synctest.Wait()
+		out.notify(&proto.Request{Length: 8})
+		writeRow("abcdefghijklmnopqrstuvwx12345678")
+		checkPacket("abcdefghijklmnop", 8)
+		checkPacket("qrstuvwx12345678", 8)
+	})
 }
 
 func TestDrainMarkerEndsRead(t *testing.T) {
@@ -83,10 +172,9 @@ func TestDrainMarkerEndsRead(t *testing.T) {
 			server := &testServer{reply: make(chan error)}
 			client := Client{
 				pc:     server,
-				strm:   &testServer{},
+				index:  42,
 				ch:     make(chan []byte),
 				copied: make(chan struct{}),
-				check:  time.NewTicker(time.Hour),
 			}
 
 			defer client.Close()
@@ -109,7 +197,7 @@ func TestDrainMarkerEndsRead(t *testing.T) {
 			}
 
 			req, ok := server.request.(*proto.DrainPlaybackStream)
-			if !ok || req.StreamIndex != server.StreamIndex() {
+			if !ok || req.StreamIndex != client.index {
 				t.Fatalf("unexpected drain request: %#v",
 					server.request)
 			}
@@ -121,7 +209,7 @@ func TestDrainMarkerEndsRead(t *testing.T) {
 			default:
 			}
 			server.reply <- want
-			if err := <-drained; err != want {
+			if err := <-drained; !errors.Is(err, want) {
 				t.Fatalf("drain returned %v, want %v",
 					err,
 					want)
@@ -135,10 +223,8 @@ func TestCancelPendingDrain(t *testing.T) {
 		server := &testServer{reply: make(chan error)}
 		client := Client{
 			pc:     server,
-			strm:   &testServer{},
 			ch:     make(chan []byte),
 			copied: make(chan struct{}),
-			check:  time.NewTicker(time.Hour),
 		}
 
 		defer client.Close()
@@ -180,8 +266,7 @@ func TestCancelPendingDrain(t *testing.T) {
 }
 
 func TestCancelOutput(t *testing.T) {
-	client := Client{ch: make(chan []byte), check: time.NewTicker(time.Hour)}
-	defer client.check.Stop()
+	client := Client{ch: make(chan []byte)}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if err := client.Output(ctx, []byte{1}); err != context.Canceled {

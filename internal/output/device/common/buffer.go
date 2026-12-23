@@ -2,6 +2,7 @@ package common
 
 import (
 	"slices"
+	"sync/atomic"
 
 	"github.com/gotracker/playback/mixing"
 	"github.com/gotracker/playback/mixing/sampling"
@@ -10,17 +11,13 @@ import (
 	"github.com/gotracker/playback/player/render"
 )
 
-type Row struct {
-	render.RowRender
-	Song   int
-	Orders int
-}
-
 type Buffer struct {
+	queued     *atomic.Int64
 	Row        Row
 	SamplesLen int
 	free       chan<- *Buffer
 	frames     []mixing.StereoFrame
+	speakers   []volume.Volume
 	mixed      mixing.MixBuffer
 	gain       volume.Volume
 	pcm        []byte
@@ -38,23 +35,47 @@ func NewBuffers(count int) <-chan *Buffer {
 	return free
 }
 
+func (buf *Buffer) Track(counter *atomic.Int64) {
+	buf.queued = counter
+	counter.Add(int64(buf.SamplesLen))
+}
+
+func (buf *Buffer) Transfer() *atomic.Int64 {
+	queued := buf.queued
+	buf.queued = nil
+	return queued
+}
+
 func (buf *Buffer) Release() {
+	if queued := buf.Transfer(); queued != nil {
+		queued.Add(-int64(buf.SamplesLen))
+	}
+
 	buf.Row = Row{}
 	buf.free <- buf
 }
 
 func (buf *Buffer) Stereo(row render.RowRender, bus *mixing.StereoMixer) {
+	buf.speakers = buf.speakers[:0]
 	buf.Row.RowRender = row
 	buf.SamplesLen = len(bus.Frames)
 	buf.frames, bus.Frames = bus.Frames, buf.frames[:0]
 }
 
 func (buf *Buffer) Premix(data *output.PremixData) {
+	buf.speakers = buf.speakers[:0]
 	buf.Row.RowRender = *data.Userdata.(*render.RowRender)
 	buf.SamplesLen = data.SamplesLen
 	buf.frames = buf.frames[:0]
 	buf.mixed.Flatten(data.SamplesLen, data.Data)
 	buf.gain = data.MixerVolume
+}
+
+func (buf *Buffer) Speakers(row render.RowRender, samples []volume.Volume, channels int) {
+	buf.Row.RowRender = row
+	buf.SamplesLen = len(samples) / channels
+	buf.frames = buf.frames[:0]
+	buf.speakers = append(buf.speakers[:0], samples...)
 }
 
 func (buf *Buffer) PCM(channels int, format sampling.Format) []byte {
@@ -63,9 +84,8 @@ func (buf *Buffer) PCM(channels int, format sampling.Format) []byte {
 		return buf.pcm
 	}
 
-	if len(buf.frames) != 0 && format == sampling.Format16BitLESigned {
-		bus := mixing.StereoMixer{Frames: buf.frames}
-		buf.pcm = bus.AppendPCM16LE(slices.Grow(buf.pcm, buf.SamplesLen*4))
+	if len(buf.frames) != 0 && channels == 2 && format == sampling.Format16BitLESigned {
+		buf.pcm = mixing.StereoPCM16LE{}.MixTo(slices.Grow(buf.pcm, buf.SamplesLen*4), buf.frames)
 		return buf.pcm
 	}
 
@@ -74,18 +94,18 @@ func (buf *Buffer) PCM(channels int, format sampling.Format) []byte {
 		buf.formatter = sampling.GetFormatter(format)
 	}
 
-	if len(buf.frames) == 0 {
-		buf.pcm = buf.mixed.AppendPCM(buf.pcm, channels, buf.gain, buf.formatter)
-		return buf.pcm
-	}
-
-	stride := buf.formatter.Size()
-	size := buf.SamplesLen * 2 * stride
-	buf.pcm = slices.Grow(buf.pcm, size)[:size]
-	for idx, pair := range buf.frames {
-		for lane, value := range pair {
-			_ = buf.formatter.WriteAt(buf.pcm, int64((2*idx+lane)*stride), value)
+	if len(buf.speakers) != 0 {
+		stride := buf.formatter.Size()
+		size := len(buf.speakers) * stride
+		buf.pcm = slices.Grow(buf.pcm, size)[:size]
+		for index, sample := range buf.speakers {
+			_ = buf.formatter.WriteAt(buf.pcm, int64(index*stride), sample)
 		}
+	} else if len(buf.frames) == 0 {
+		buf.pcm = buf.mixed.AppendPCM(buf.pcm, channels, buf.gain, buf.formatter)
+	} else {
+		out := mixing.StereoPCMOutput{Channels: channels, Formatter: buf.formatter}
+		buf.pcm = out.MixTo(buf.pcm, buf.frames)
 	}
 
 	return buf.pcm
@@ -97,14 +117,19 @@ func (buf *Buffer) Ints(channels, bits int) [][]int32 {
 		buf.ints[lane] = slices.Grow(samples[:0], buf.SamplesLen)[:buf.SamplesLen]
 	}
 
-	if len(buf.frames) == 0 {
-		buf.mixed.WriteInts(buf.ints, bits, buf.gain)
-	} else {
-		for idx, pair := range buf.frames {
-			buf.ints[0][idx] = pair[0].ToIntSample(bits)
-			buf.ints[1][idx] = pair[1].ToIntSample(bits)
+	if len(buf.speakers) != 0 {
+		for lane, samples := range buf.ints {
+			for index := range samples {
+				samples[index] = buf.speakers[index*channels+lane].ToIntSample(bits)
+			}
 		}
+
+		return buf.ints
 	}
 
-	return buf.ints
+	if len(buf.frames) == 0 {
+		return mixing.IntOutput{BitsPerSample: bits, Gain: buf.gain}.MixTo(buf.ints, buf.mixed)
+	}
+
+	return mixing.StereoIntOutput{BitsPerSample: bits}.MixTo(buf.ints, buf.frames)
 }

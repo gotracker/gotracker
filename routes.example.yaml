@@ -1,0 +1,184 @@
+midi:
+  clock: independent
+  slots:
+    1: port
+  instruments:
+    1: 1
+  routes:
+    port:
+      approved: false
+      output: Studio MIDI Out
+
+live-midi:
+  clock: leader
+  slots:
+    1: synth
+  devices:
+    "Old Port": synth
+  instruments: 
+    1: 1
+  routes:
+    synth:
+      approved: false
+      output: GoTracker to Live
+      channel: 2
+      timing: true
+      controls:
+        0: 74
+      audio:
+        return: Live to GoTracker
+        rate: 48000
+        buffer: 2400
+        delay: 960
+        tail: 48000
+
+follow:
+  clock: follower
+  clock_input: Dedicated Clock In
+  clock_loss: pause
+  strict: true
+  routes: {}
+
+follow-free:
+  clock: follower
+  clock_input: Dedicated Clock In
+  clock_loss: free-run
+  rows_per_beat: 4
+  rows_per_measure: 16
+  legacy_ppq: false
+  routes: {}
+
+insert:
+  slots:
+    1: hardware
+  routes:
+    hardware:
+      approved: false
+      audio:
+        send: External Send
+        return: External Return
+        master: true
+        buffer: 2048
+        delay: 960
+
+software:
+  slots:
+    1: local
+  routes:
+    local:
+      approved: false
+      plugin:
+        path: 'C:\Music\VST2\Example.dll'
+        sha256: replace-with-exact-scan-result
+        id: 0x47544658
+        shell: 0
+        offline: true
+        proxy: false
+        editor: false
+
+bridge:
+  overrides:
+    1: wrapper
+  routes:
+    wrapper:
+      approved: false
+      plugin:
+        path: 'C:\Music\VST2\Bridge64.dll'
+        sha256: replace-with-exact-scan-result
+        id: 0x47544658
+        shell: 0
+        proxy: true
+        editor: false
+        offline: false
+
+remote:
+  slots:
+    1: rack
+  routes:
+    rack:
+      approved: false
+      output: Network MIDI
+      channel: 1
+      osc:
+        mode: generic
+        remote: '127.0.0.1:9000'
+        listen: '127.0.0.1:9001'
+        mappings:
+          0:
+            address: /rack/gain
+            feedback: /rack/gain
+            args: [1]
+            min: -60
+            max: 6
+
+reaper:
+  slots:
+    1: fx
+  routes:
+    fx:
+      approved: false
+      osc:
+        mode: reaper
+        remote: '127.0.0.1:8000'
+        listen: '127.0.0.1:8001'
+        track: '1'
+        device: '2'
+        identity: '/track/{track}/fx/{fx}/name'
+        expect: ReaDelay
+        mappings:
+          0:
+            address: '/track/{track}/fx/{fx}/param/{param}/value'
+            parameter: 1
+            feedback: '/track/{track}/fx/{fx}/param/{param}/value'
+
+carla:
+  slots:
+    1: rack
+  routes:
+    rack:
+      approved: false
+      output: 'Carla:midi-in'
+      jack:
+        library: 'C:\Program Files\JACK2\libjack64.dll'
+        sha256: '0000000000000000000000000000000000000000000000000000000000000000'
+        return:
+          - 'Carla:audio-out1'
+          - 'Carla:audio-out2'
+      audio:
+        return: rack
+        buffer: 2048
+      osc:
+        mode: carla
+        remote: '127.0.0.1:22752'
+        device: Carla
+        rack: 0
+        mappings:
+          0:
+            parameter: 3
+            min: 0
+            max: 1
+          1:
+            program: true
+            min: 0
+            max: 7
+
+live-osc:
+  slots:
+    1: synth
+  routes:
+    synth:
+      approved: false
+      output: GoTracker to Live
+      channel: 2
+      audio:
+        return: Live to GoTracker
+        buffer: 2400
+      osc:
+        mode: ableton
+        remote: '127.0.0.1:11000'
+        listen: '127.0.0.1:11001'
+        track: Bass
+        device: Synth
+        mappings:
+          0:
+            name: Gain

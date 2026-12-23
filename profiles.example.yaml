@@ -1,0 +1,23 @@
+profiles:
+  fast-gus:
+    description: FastTracker with a Gravis UltraSound
+    aliases: [ft-gus]
+    player: ft2
+    platform: gus
+    use-hardware-limits: true
+  fast-gus-phones:
+    extends: fast-gus
+    stereo-separation: 35
+    max-physical-voices: 16
+  paula-stereo:
+    extends: st3
+    description: Scream Tracker 3.21 software mixing through A500 Paula
+    platform: a500
+    use-hardware-limits: false
+    sample-rate: 44100
+  mixed-surround:
+    extends: 'it/2*gus+2*covox'
+    description: Two stereo GUS cards and two mono Covox cards
+    layout: '7.1'
+    bass-feed: false
+    card-map: [1, 2, 4, 3]

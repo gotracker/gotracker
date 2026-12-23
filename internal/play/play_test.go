@@ -15,6 +15,7 @@ import (
 
 	"github.com/gotracker/gotracker/internal/host"
 	deviceCommon "github.com/gotracker/gotracker/internal/output/device/common"
+	deviceFile "github.com/gotracker/gotracker/internal/output/device/file"
 	"github.com/gotracker/gotracker/internal/playlist"
 	"github.com/gotracker/playback/filter"
 	itFeature "github.com/gotracker/playback/format/it/feature"
@@ -65,6 +66,66 @@ func renderProfileWAV(t *testing.T, profile PlaybackProfile, file string, endRow
 	}
 
 	return wav
+}
+
+func TestExportFirstSong(t *testing.T) {
+	for _, ext := range []string{".wav", ".flac"} {
+		t.Run(ext, func(t *testing.T) {
+			if _, ok := deviceFile.GetFileDevice(ext); !ok {
+				t.Skip("encoder not built")
+			}
+
+			dir := t.TempDir()
+			invalid := filepath.Join(dir, "invalid.it")
+			if err := os.WriteFile(invalid, []byte("not a module"), 0600); err != nil {
+				t.Fatal(err)
+			}
+
+			export := func(input, dest string) error {
+				list := playlist.New()
+				entry := playlist.Song{Filepath: input}
+				entry.End.Order.Set(0)
+				entry.End.Row.Set(1)
+				list.Add(entry)
+				out := deviceCommon.Settings{Name: "file", Filepath: dest, Channels: 2, SamplesPerSecond: 48000, BitsPerSample: 16}
+				_, err := Playlist(list, nil, &Settings{NumPremixBuffers: 2}, &out, &DebugSettings{}, log.New(io.Discard, "", 0))
+				return err
+			}
+
+			previous := []byte("previous export")
+			dest := filepath.Join(dir, "existing"+ext)
+			if err := os.WriteFile(dest, previous, 0600); err != nil {
+				t.Fatal(err)
+			}
+
+			for _, input := range []string{filepath.Join(dir, "missing.it"), invalid} {
+				fresh := input + ext
+				if err := export(input, fresh); err == nil {
+					t.Fatal("accepted", input)
+				}
+
+				if _, err := os.Stat(fresh); !errors.Is(err, os.ErrNotExist) {
+					t.Error("failed export created output", fresh, err)
+				}
+
+				if err := export(input, dest); err == nil {
+					t.Fatal("accepted", input)
+				}
+
+				if got, err := os.ReadFile(dest); err != nil || !bytes.Equal(got, previous) {
+					t.Error("failed export changed destination", input, len(got), err)
+				}
+			}
+
+			if err := export("../../test/ode_to_protracker.mod", dest); err != nil {
+				t.Fatal(err)
+			}
+
+			if got, err := os.ReadFile(dest); err != nil || len(got) <= len(previous) {
+				t.Fatal("successful export did not replace destination", len(got), err)
+			}
+		})
+	}
 }
 
 func TestRackWAVOutput(t *testing.T) {

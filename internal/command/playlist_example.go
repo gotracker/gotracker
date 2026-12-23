@@ -1,7 +1,7 @@
 package command
 
 import (
-	"io"
+	"errors"
 	"os"
 	"path/filepath"
 
@@ -49,23 +49,20 @@ var playlistExampleCmd = &cobra.Command{
 			},
 		})
 
-		var ow io.Writer = os.Stdout
-		if playlistExampleOutputFilepath != "" {
-			basePath := filepath.Dir(playlistExampleOutputFilepath)
-			if basePath != "" && basePath != "." {
-				if err := os.MkdirAll(basePath, 0755); err != nil {
-					return err
-				}
-			}
-
-			var err error
-			ow, err = os.Create(playlistExampleOutputFilepath)
-			if err != nil {
-				return err
-			}
+		if playlistExampleOutputFilepath == "" {
+			return pl.WriteYAML(cmd.OutOrStdout())
 		}
 
-		return pl.WriteYAML(ow)
+		if err := os.MkdirAll(filepath.Dir(playlistExampleOutputFilepath), 0755); err != nil {
+			return err
+		}
+
+		file, err := os.Create(playlistExampleOutputFilepath)
+		if err != nil {
+			return err
+		}
+
+		return errors.Join(pl.WriteYAML(file), file.Close())
 	},
 }
 

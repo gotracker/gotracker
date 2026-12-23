@@ -5,7 +5,6 @@ import (
 	"io"
 	"math"
 	"math/rand"
-	"os"
 	"path/filepath"
 
 	"github.com/Masterminds/semver"
@@ -48,22 +47,23 @@ func ReadYAML(r io.Reader, basepath string) (*Playlist, error) {
 		return nil, err
 	}
 
-	c, _ := semver.NewConstraint("<= " + yamlPlaylistCurrentVersion)
-	if ver, err := semver.NewVersion(pl.Version); err == nil {
-		valid, msgs := c.Validate(ver)
-		if !valid {
-			for e := range msgs {
-				fmt.Fprintln(os.Stderr, e)
-			}
-			if len(msgs) > 0 {
-				return nil, msgs[0]
-			}
+	if pl.Version != "" {
+		version, err := semver.NewVersion(pl.Version)
+		if err != nil {
+			return nil, fmt.Errorf("invalid playlist version %q: %w", pl.Version, err)
+		}
+
+		if version.GreaterThan(semver.MustParse(yamlPlaylistCurrentVersion)) {
+			return nil, fmt.Errorf("unsupported playlist version %q (maximum supported: %s)", pl.Version, yamlPlaylistCurrentVersion)
 		}
 	}
 
 	p := New()
 	for _, s := range pl.Songs {
-		s.Filepath = filepath.Join(basepath, s.Filepath)
+		if !filepath.IsAbs(s.Filepath) {
+			s.Filepath = filepath.Join(basepath, s.Filepath)
+		}
+
 		if s.End.Order.IsSet() {
 			if !s.End.Row.IsSet() {
 				s.End.Row.Set(0) // assume first row of order
@@ -133,22 +133,42 @@ func (p *Playlist) MarkPlayed(s *Song) {
 }
 
 func (p Playlist) GetPlaylist() []int {
-	if p.IsRandomized() {
-	randomize:
-		rand.Shuffle(len(p.currentPlayOrder), func(i, j int) {
-			p.currentPlayOrder[j], p.currentPlayOrder[i] = p.currentPlayOrder[i], p.currentPlayOrder[j]
+	order := p.currentPlayOrder
+	if !p.IsRandomized() {
+		return order
+	}
+
+	shuffle := func(entries []int) {
+		rand.Shuffle(len(entries), func(first, second int) {
+			entries[first], entries[second] = entries[second], entries[first]
 		})
-		if len(p.currentPlayOrder) > p.lastPlayedMaxSize && p.lastPlayedMaxSize >= 1 {
-			for _, lastIdx := range p.lastPlayed {
-				for _, curIdx := range p.currentPlayOrder[:p.lastPlayedMaxSize] {
-					if curIdx == lastIdx {
-						goto randomize
-					}
-				}
-			}
+	}
+
+	shuffle(order)
+	if len(p.lastPlayed) == 0 {
+		return order
+	}
+
+	recent := make([]bool, len(order))
+	for _, index := range p.lastPlayed {
+		recent[index] = true
+	}
+
+	prefix := 0
+	for position, index := range order {
+		if recent[index] {
+			continue
+		}
+
+		order[prefix], order[position] = order[position], order[prefix]
+		prefix++
+		if prefix == p.lastPlayedMaxSize {
+			break
 		}
 	}
-	return p.currentPlayOrder
+
+	shuffle(order[prefix:])
+	return order
 }
 
 func (p Playlist) GetSong(idx int) *Song {

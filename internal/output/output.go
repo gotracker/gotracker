@@ -1,8 +1,6 @@
 package output
 
 import (
-	"errors"
-
 	playerFeature "github.com/gotracker/gotracker/internal/feature"
 	"github.com/gotracker/gotracker/internal/output/device"
 	deviceCommon "github.com/gotracker/gotracker/internal/output/device/common"
@@ -40,35 +38,24 @@ func calculateOptimalDefaultOutputDeviceName() string {
 	return preferredName
 }
 
-// CreateOutputDevice creates an output device based on the provided settings
-func CreateOutputDevice(settings deviceCommon.Settings) (device.Device, []feature.Feature, error) {
-	d, err := device.CreateOutputDevice(settings)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	if d == nil {
-		return nil, nil, errors.New("could not create output device")
-	}
-
-	var featureDisable []feature.Feature
-
-	kind := device.GetKind(d)
+func DeviceFeatures(name string) (deviceCommon.Kind, []feature.Feature) {
+	kind := device.Map[name].Kind
 	switch kind {
 	case deviceCommon.KindFile:
-		featureDisable = []feature.Feature{
+		return kind, []feature.Feature{
 			feature.SongLoop{Count: 0},
 			playerFeature.PlayerSleepInterval{Enabled: false},
 		}
+
 	case deviceCommon.KindSoundCard:
-		if d.Name() == "winmm" {
-			featureDisable = []feature.Feature{
+		if name == "winmm" {
+			return kind, []feature.Feature{
 				playerFeature.PlayerSleepInterval{Enabled: false},
 			}
 		}
 	}
 
-	return d, featureDisable, nil
+	return kind, nil
 }
 
 // Setup finalizes the output device preference system

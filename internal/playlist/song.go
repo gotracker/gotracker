@@ -2,6 +2,7 @@ package playlist
 
 import (
 	"github.com/heucuva/optional"
+	"gopkg.in/yaml.v2"
 )
 
 type Position struct {
@@ -17,6 +18,50 @@ type Song struct {
 	Fadeout  Fadeout             `yaml:"fadeout,omitempty"`
 	Tempo    optional.Value[int] `yaml:"tempo,omitempty"`
 	BPM      optional.Value[int] `yaml:"bpm,omitempty"`
+}
+
+func (s Song) MarshalYAML() (any, error) {
+	var fields yaml.MapSlice
+	add := func(name string, value any) {
+		fields = append(fields, yaml.MapItem{Key: name, Value: value})
+	}
+
+	position := func(name string, pos Position) {
+		values := make(map[string]int)
+		if order, set := pos.Order.Get(); set {
+			values["order"] = order
+		}
+		if row, set := pos.Row.Get(); set {
+			values["row"] = row
+		}
+		if len(values) > 0 {
+			add(name, values)
+		}
+	}
+
+	if s.Filepath != "" {
+		add("file", s.Filepath)
+	}
+
+	position("start", s.Start)
+	position("end", s.End)
+	if count, set := s.Loop.Count.Get(); set {
+		add("loop", map[string]int{"count": count})
+	}
+
+	if length, set := s.Fadeout.Length.Get(); set {
+		add("fadeout", map[string]int{"length": length})
+	}
+
+	if tempo, set := s.Tempo.Get(); set {
+		add("tempo", tempo)
+	}
+
+	if bpm, set := s.BPM.Get(); set {
+		add("bpm", bpm)
+	}
+
+	return fields, nil
 }
 
 type Loop struct {

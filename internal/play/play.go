@@ -81,26 +81,40 @@ func Playlist(pl *playlist.Playlist, features []playbackFeature.Feature, setting
 		profile = &selected
 	}
 
-	waveOut, deviceFeatures, err := output.CreateOutputDevice(*outCfg)
-	if err != nil {
-		return false, err
-	}
-
+	kind, deviceFeatures := output.DeviceFeatures(outCfg.Name)
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
 	r := newRenderer(ctx, settings.NumPremixBuffers)
-	r.offline = device.GetKind(waveOut) == deviceCommon.KindFile && !settings.RecordLive
+	r.offline = kind == deviceCommon.KindFile && !settings.RecordLive
 	if profile != nil {
 		r.profile = profile
 		r.report = func(message string) { logger.Println(message) }
 	}
 
+	var waveOut device.Device
 	deviceDone := make(chan error, 1)
-	go func() {
-		err := waveOut.Play(r.outBufs)
-		cancel(err)
-		deviceDone <- err
-	}()
+	startOutput := func() error {
+		dev, err := device.CreateOutputDevice(*outCfg)
+		if err != nil {
+			return err
+		}
+
+		waveOut = dev
+		logger.Printf("Output device: %s\n",
+			dev.Name())
+		go func() {
+			err := dev.Play(r.outBufs)
+			cancel(err)
+			deviceDone <- err
+		}()
+		return nil
+	}
+
+	if kind != deviceCommon.KindFile {
+		if err := startOutput(); err != nil {
+			return false, err
+		}
+	}
 
 	features = append(deviceFeatures, features...)
 	features = append(features, playbackFeature.IgnoreUnknownEffect{Enabled: !debugCfg.PanicOnUnhandledEffect})
@@ -111,11 +125,18 @@ func Playlist(pl *playlist.Playlist, features []playbackFeature.Feature, setting
 		})
 	}
 
-	logger.Printf("Output device: %s\n", waveOut.Name())
+	err := r.renderSongs(pl, features, settings, outCfg, func(m machine.MachineTicker, outCfg *deviceCommon.Settings, out *sampler.Sampler, tickInterval time.Duration, tracer tracing.Tracer) error {
+		if waveOut == nil {
+			if err := startOutput(); err != nil {
+				cancel(err)
+				return err
+			}
+		}
 
-	err = r.renderSongs(pl, features, settings, outCfg, func(m machine.MachineTicker, outCfg *deviceCommon.Settings, out *sampler.Sampler, tickInterval time.Duration, tracer tracing.Tracer) error {
-		logger.Printf("Order Looping Enabled: %v\n", m.CanOrderLoop())
-		logger.Printf("Song: %s\n", m.GetName())
+		logger.Printf("Order Looping Enabled: %v\n",
+			m.CanOrderLoop())
+		logger.Printf("Song: %s\n",
+			m.GetName())
 
 		if r.session != nil && !r.offline {
 			tickInterval = time.Millisecond
@@ -140,6 +161,10 @@ func Playlist(pl *playlist.Playlist, features []playbackFeature.Feature, setting
 		return nil
 	})
 	close(r.outBufs)
+	if waveOut == nil {
+		return false, err
+	}
+
 	deviceErr := <-deviceDone
 	closeErr := waveOut.Close()
 	finishProgress()

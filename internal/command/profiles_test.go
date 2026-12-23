@@ -12,6 +12,7 @@ import (
 	"github.com/gotracker/gotracker/internal/config"
 	deviceCommon "github.com/gotracker/gotracker/internal/output/device/common"
 	"github.com/gotracker/gotracker/internal/play"
+	"github.com/gotracker/gotracker/internal/playlist"
 	"github.com/gotracker/playback/mixing/panning"
 	"github.com/gotracker/playback/mixing/sampling"
 	"github.com/gotracker/playback/player/machine/settings"
@@ -763,12 +764,91 @@ func TestPlaylistLoopDefaults(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		list := getPlaylist(cmd.Flags().Args(), cmd.Flags(), options)
+		list, err := getPlaylist(cmd.Flags().Args(), cmd.Flags(), options)
+		if err != nil {
+			t.Fatal(err)
+		}
+
 		count, set := list.GetSong(0).Loop.Count.Get()
 		if list.IsLooping() != test.playlist || set != test.song || (set && count != -1) {
 			t.Fatalf("unexpected repeat policy for %v: %+v",
 				test.args,
 				list)
+		}
+	}
+}
+
+func TestPlaylistExample(t *testing.T) {
+	cmd := playlistExampleCmd
+	var stdout bytes.Buffer
+	cmd.SetOut(&stdout)
+	defer cmd.SetOut(nil)
+	previous := playlistExampleOutputFilepath
+	defer func() { playlistExampleOutputFilepath = previous }()
+	playlistExampleOutputFilepath = ""
+	if err := cmd.RunE(cmd, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	path := filepath.Join(t.TempDir(), "examples", "playlist.yaml")
+	if err := cmd.ParseFlags([]string{"--output", path}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := cmd.RunE(cmd, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(stdout.Bytes(), data) || bytes.Contains(data, []byte("{}")) {
+		t.Fatalf("example outputs: stdout %q, file %q, error %v",
+			stdout.String(),
+			data,
+			err)
+	}
+
+	list, err := playlist.ReadYAML(bytes.NewReader(data), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	first, _ := list.GetSong(0).End.Order.Get()
+	second, _ := list.GetSong(1).End.Order.Get()
+	row, _ := list.GetSong(1).End.Row.Get()
+	start, _ := list.GetSong(2).Start.Order.Get()
+	count, _ := list.GetSong(2).Loop.Count.Get()
+	if first != 15 || second != 83 || row != 56 || start != 18 || count != -1 {
+		t.Fatal(stdout.String())
+	}
+}
+
+func TestPlaylistErrors(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, test := range []struct {
+		name, input string
+		want        []string
+	}{
+		{"future.yaml", "version: '2.0'\nlist: [{file: song.it}]", []string{"unsupported playlist version", "2.0", "1.0"}},
+		{"invalid.YML", "version: unknown\nlist: []", []string{"invalid playlist version", "unknown"}},
+		{"syntax.yml", "list: [", []string{"yaml:"}},
+	} {
+		if err := os.WriteFile(test.name, []byte(test.input), 0600); err != nil {
+			t.Fatal(err)
+		}
+
+		_, err := getPlaylist([]string{test.name}, playCmd.Flags(), playFlags)
+		if err == nil || !strings.Contains(err.Error(), test.name) {
+			t.Fatalf("%s: missing playlist error: %v",
+				test.name,
+				err)
+		}
+
+		for _, want := range test.want {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("expected %q in %v",
+					want,
+					err)
+			}
 		}
 	}
 }
@@ -794,7 +874,12 @@ func TestPlaylistOverrides(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	entry := getPlaylist([]string{"list.yaml"}, cmd.Flags(), options).GetSong(0)
+	list, err := getPlaylist([]string{"list.yaml"}, cmd.Flags(), options)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	entry := list.GetSong(0)
 	order, _ := entry.Start.Order.Get()
 	row, rowSet := entry.Start.Row.Get()
 	bpm, _ := entry.BPM.Get()

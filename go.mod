@@ -8,7 +8,7 @@ require (
 	github.com/Masterminds/semver v1.5.0
 	github.com/cheggaaa/pb v1.0.30
 	github.com/gotracker/goaudiofile v1.1.0
-	github.com/gotracker/playback v1.7.0
+	github.com/gotracker/playback v1.8.0
 	github.com/hashicorp/go-envparse v0.1.0
 	github.com/heucuva/go-directsound v1.1.0
 	github.com/heucuva/go-win32 v1.0.1

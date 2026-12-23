@@ -50,7 +50,7 @@ func (leader *clockLeader) events(position plugin.Transport, enabled bool, send 
 		}
 
 		pointer()
-		send(short(0xfa, 0, 0))
+		send(short(0xfb, 0, 0))
 		leader.next = 0
 	case plugin.Start:
 		send(short(0xfa, 0, 0))

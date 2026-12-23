@@ -49,7 +49,7 @@ func TestLeader(t *testing.T) {
 			leader.events(pos, true, send)
 		}
 
-		if !slices.Equal(statuses, []byte{0xfa, 0xf2, 0xfc, 0xfb, 0xfc, 0xf2, 0xfa, 0xfc}) || pointer != [3]byte{0xf2, 1, 1} {
+		if !slices.Equal(statuses, []byte{0xfa, 0xf2, 0xfc, 0xfb, 0xfc, 0xf2, 0xfb, 0xfc}) || pointer != [3]byte{0xf2, 1, 1} {
 			t.Fatal(statuses, pointer)
 		}
 	}

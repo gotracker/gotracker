@@ -8,7 +8,7 @@ require (
 	github.com/Masterminds/semver v1.5.0
 	github.com/cheggaaa/pb v1.0.30
 	github.com/gotracker/goaudiofile v1.1.0
-	github.com/gotracker/playback v1.8.0
+	github.com/gotracker/playback v1.8.1
 	github.com/hashicorp/go-envparse v0.1.0
 	github.com/heucuva/go-directsound v1.1.0
 	github.com/heucuva/go-win32 v1.0.1
@@ -36,5 +36,6 @@ require (
 	github.com/mewkiz/pkg v0.0.0-20261125230257-7bcffafe131e // indirect
 	github.com/mewpkg/term v0.0.0-20241026122259-37a80af23985 // indirect
 	github.com/russross/blackfriday/v2 v2.1.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 	gonum.org/v1/gonum v0.18.0 // indirect
 )

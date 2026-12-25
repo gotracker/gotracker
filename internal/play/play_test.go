@@ -374,6 +374,146 @@ func TestPT2ESSOutputChannels(t *testing.T) {
 	}
 }
 
+func sustainedMOD(t *testing.T) string {
+	t.Helper()
+	const headerSize, patternSize, sampleSize = 1084, 1024, 64
+	module := make([]byte, headerSize+patternSize)
+	module[43], module[45], module[49] = sampleSize/2, 64, sampleSize/2
+	module[950] = 1
+	copy(module[1080:], "M.K.")
+	copy(module[headerSize:], []byte{1, 0xac, 0x10, 0})
+	module = append(module, bytes.Repeat([]byte{64}, sampleSize)...)
+	path := filepath.Join(t.TempDir(), "sustained.mod")
+	if err := os.WriteFile(path, module, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	return path
+}
+
+func TestPlaylistFadeout(t *testing.T) {
+	const rate, tickFrames, frameBytes = 8000, 160, 4
+	tone := sustainedMOD(t)
+	export := func(entries ...playlist.Song) []byte {
+		t.Helper()
+		list := playlist.New()
+		for _, entry := range entries {
+			list.Add(entry)
+		}
+
+		cfg := Settings{RenderWorkers: 1, NumPremixBuffers: 1}
+		out := deviceCommon.Settings{Name: "file", Filepath: filepath.Join(t.TempDir(), "fade.wav"), Channels: 2, SamplesPerSecond: rate, BitsPerSample: 16, StereoSeparation: 100}
+		if played, err := Playlist(list, nil, &cfg, &out, &DebugSettings{}, log.New(io.Discard, "", 0)); err != nil || !played {
+			t.Fatal("playlist", played, err)
+		}
+
+		data, err := os.ReadFile(out.Filepath)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return data[44:]
+	}
+
+	empty := playlist.Song{Filepath: tone}
+	empty.End.Order.Set(0)
+	empty.End.Row.Set(0)
+	empty.Fadeout.Length.Set(12)
+	if pcm := export(empty); len(pcm) != 0 {
+		t.Fatalf("entry stopped before its first tick produced %d frames",
+			len(pcm)/frameBytes)
+	}
+
+	for _, explicit := range []bool{false, true} {
+		entry := playlist.Song{Filepath: tone}
+		if explicit {
+			entry.End.Order.Set(0)
+			entry.End.Row.Set(4)
+		}
+
+		plain := export(entry)
+		entry.Fadeout.Length.Set(0)
+		if !bytes.Equal(plain, export(entry)) {
+			t.Fatal("zero fade changed output")
+		}
+
+		for _, length := range []int{1, 12} {
+			faded := entry
+			faded.Fadeout.Length.Set(length)
+			data := export(faded, entry)
+			frames := length * tickFrames
+			if len(data) != 2*len(plain)+frames*frameBytes || !bytes.HasPrefix(data, plain) || !bytes.HasSuffix(data, plain) {
+				t.Errorf("explicit=%t length=%d: got %d frames, want two entries of %d plus %d fade frames",
+					explicit,
+					length,
+					len(data)/frameBytes,
+					len(plain)/frameBytes,
+					frames)
+				continue
+			}
+
+			level := int16(binary.LittleEndian.Uint16(plain[len(plain)-frameBytes:]))
+			if level < 1000 {
+				t.Fatal("missing sustained sample", level)
+			}
+
+			for frame := range frames {
+				got := int16(binary.LittleEndian.Uint16(data[len(plain)+frame*frameBytes:]))
+				want := int16(int(level) * (frames - frame - 1) / frames)
+				if got < want-1 || got > want+1 || frame == frames-1 && got != 0 {
+					t.Fatalf("fade frame %d: got %d, want %d",
+						frame,
+						got,
+						want)
+				}
+			}
+		}
+	}
+}
+
+func TestLiveFadeAfterRepeat(t *testing.T) {
+	const passTicks = 64 * 6
+	const fadeTicks = 2
+	entry := playlist.Song{Filepath: sustainedMOD(t)}
+	entry.Loop.Count.Set(1)
+	entry.Fadeout.Length.Set(fadeTicks)
+	for _, channels := range []int{1, 2, 6} {
+		list := playlist.New()
+		list.Add(entry)
+		queue := newRenderer(t.Context(), 1)
+		cfg := &deviceCommon.Settings{Channels: channels, SamplesPerSecond: 8000, StereoSeparation: 100}
+		err := queue.renderSongs(list, nil, &Settings{RenderWorkers: 1}, cfg, func(engine machine.MachineTicker, _ *deviceCommon.Settings, out *sampler.Sampler, _ time.Duration, _ tracing.Tracer) error {
+			player := Player{ctx: t.Context(), m: engine, s: out, fade: queue.fade}
+			var levels [2*passTicks + fadeTicks]int32
+			for tick := range levels {
+				if err := player.update(time.Hour); err != nil {
+					t.Fatal("live tick", channels, tick, err)
+				}
+
+				buffer := <-queue.outBufs
+				lane := buffer.Ints(channels, 24)[0]
+				levels[tick] = lane[len(lane)-1]
+				buffer.Release()
+			}
+
+			level := levels[passTicks-1]
+			ending := levels[2*passTicks-1:]
+			if level <= 0 || ending[0] != level || ending[1] != level/2 || ending[2] != 0 {
+				t.Fatal("repeat and fade levels", channels, level, ending)
+			}
+
+			if err := player.update(time.Hour); !errors.Is(err, song.ErrStopSong) {
+				t.Fatal("expected stop after fade", channels, err)
+			}
+
+			return nil
+		})
+		if err != nil || !queue.playedAtLeastOneEntry || queue.queued.Load() != 0 {
+			t.Fatal("live playback", channels, err)
+		}
+	}
+}
+
 func TestSongRepeatPolicy(t *testing.T) {
 	for _, test := range []struct {
 		name                   string

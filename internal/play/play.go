@@ -148,6 +148,7 @@ func Playlist(pl *playlist.Playlist, features []playbackFeature.Feature, setting
 		}
 
 		p.session = r.session
+		p.fade = r.fade
 		if err := p.Play(m, out, tracer); err != nil {
 			return err
 		}
@@ -204,6 +205,7 @@ type queueAwareWorkers interface {
 type renderer struct {
 	profile               *host.Profile
 	session               *host.Session
+	fade                  *entryFade
 	offline               bool
 	report                func(string)
 	queued                atomic.Int64
@@ -230,6 +232,20 @@ func (p *renderer) acquire() *deviceCommon.Buffer {
 	}
 }
 
+func (p *renderer) submit(buf *deviceCommon.Buffer) {
+	if p.fade != nil {
+		if p.fade.remaining > 0 {
+			buf.Row.RowText = nil
+			buf.FadeOut(p.fade.remaining, p.fade.ticks)
+		} else if buf.SamplesLen > 0 {
+			p.fade.started = true
+		}
+	}
+
+	buf.Track(&p.queued)
+	p.outBufs <- buf
+}
+
 func (p *renderer) newSampler(cfg *deviceCommon.Settings, disableBlocks bool, profile PlaybackProfile) *sampler.Sampler {
 	out := sampler.NewSampler(cfg.SamplesPerSecond, cfg.Channels, float32(cfg.StereoSeparation)/100, nil)
 	if p.offline {
@@ -242,8 +258,7 @@ func (p *renderer) newSampler(cfg *deviceCommon.Settings, disableBlocks bool, pr
 		out.OnSpeakers = func(row render.RowRender, samples []volume.Volume) {
 			if buf := p.acquire(); buf != nil {
 				buf.Speakers(row, samples, cfg.Channels)
-				buf.Track(&p.queued)
-				p.outBufs <- buf
+				p.submit(buf)
 			}
 		}
 	} else if cfg.Channels == 2 {
@@ -251,8 +266,7 @@ func (p *renderer) newSampler(cfg *deviceCommon.Settings, disableBlocks bool, pr
 		out.OnStereo = func(row render.RowRender, bus *mixing.StereoMixer) {
 			if buf := p.acquire(); buf != nil {
 				buf.Stereo(row, bus)
-				buf.Track(&p.queued)
-				p.outBufs <- buf
+				p.submit(buf)
 			}
 		}
 	} else {
@@ -260,8 +274,7 @@ func (p *renderer) newSampler(cfg *deviceCommon.Settings, disableBlocks bool, pr
 		out.OnGenerate = func(data *playbackOutput.PremixData) {
 			if buf := p.acquire(); buf != nil {
 				buf.Premix(data)
-				buf.Track(&p.queued)
-				p.outBufs <- buf
+				p.submit(buf)
 			}
 		}
 	}
@@ -414,6 +427,11 @@ playlistLoop:
 
 			return fmt.Errorf("could not create playback machine: %w",
 				err)
+		}
+
+		p.fade = nil
+		if ticks, ok := entry.Fadeout.Length.Get(); ok && ticks > 0 {
+			p.fade = &entryFade{ticks: ticks}
 		}
 
 		p.song++

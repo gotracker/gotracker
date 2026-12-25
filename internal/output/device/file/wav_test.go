@@ -10,6 +10,7 @@ import (
 
 	deviceCommon "github.com/gotracker/gotracker/internal/output/device/common"
 	"github.com/gotracker/playback/mixing"
+	"github.com/gotracker/playback/mixing/volume"
 	"github.com/gotracker/playback/output"
 	"github.com/gotracker/playback/player/render"
 )
@@ -42,6 +43,77 @@ func TestWAVUnsignedMono(t *testing.T) {
 	if len(data) != 48 || binary.LittleEndian.Uint32(data[4:]) != 40 || binary.LittleEndian.Uint32(data[40:]) != 3 || !bytes.Equal(data[44:], []byte{128, 128, 128, 0}) {
 		t.Fatalf("expected three unsigned silent samples and one pad byte: %x",
 			data)
+	}
+}
+
+func TestWAV24Bit(t *testing.T) {
+	const rate = 48000
+	const unit = 1.0 / (1 << 23)
+	for _, test := range []struct {
+		name       string
+		channels   int
+		formatSize int
+		samples    []volume.Volume
+		want       []byte
+	}{
+		{"mono", 1, 16, []volume.Volume{-2, unit, 2}, []byte{0, 0, 0x80, 1, 0, 0, 0xff, 0xff, 0x7f}},
+		{"stereo", 2, 18, nil, []byte{0x56, 0x34, 0x12, 0xff, 0xff, 0xff, 0, 0, 0x40, 0, 0, 0xc0}},
+		{"surround", 6, 40, []volume.Volume{unit, 2 * unit, 3 * unit, -unit, -2 * unit, -3 * unit},
+			[]byte{1, 0, 0, 2, 0, 0, 3, 0, 0, 0xff, 0xff, 0xff, 0xfe, 0xff, 0xff, 0xfd, 0xff, 0xff}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "24bit.wav")
+			device, err := newFileWavDevice(deviceCommon.Settings{
+				Filepath: path, Channels: test.channels, SamplesPerSecond: rate, BitsPerSample: 24, WAVFormatEx: test.channels == 2,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			buffer := <-deviceCommon.NewBuffers(1)
+			if test.channels == 2 {
+				buffer.Stereo(render.RowRender{}, &mixing.StereoMixer{Frames: []mixing.StereoFrame{{0x123456 * unit, -unit}, {0.5, -0.5}}})
+			} else {
+				buffer.Speakers(render.RowRender{}, test.samples, test.channels)
+			}
+
+			queue := make(chan *deviceCommon.Buffer, 1)
+			queue <- buffer
+			close(queue)
+			if err := device.Play(queue, nil); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := device.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			header := 28 + test.formatSize
+			align := test.channels * 3
+			padding := len(test.want) & 1
+			order := binary.LittleEndian
+			if len(data) != header+len(test.want)+padding || int(order.Uint32(data[4:])) != len(data)-8 ||
+				int(order.Uint32(data[16:])) != test.formatSize || int(order.Uint16(data[22:])) != test.channels ||
+				int(order.Uint32(data[28:])) != rate*align || int(order.Uint16(data[32:])) != align || order.Uint16(data[34:]) != 24 ||
+				int(order.Uint32(data[header-4:])) != len(test.want) || !bytes.Equal(data[header:len(data)-padding], test.want) ||
+				padding != 0 && data[len(data)-1] != 0 {
+				t.Fatalf("invalid 24-bit WAV: %x", data)
+			}
+
+			if test.formatSize == 40 {
+				if order.Uint16(data[20:]) != 0xfffe || order.Uint16(data[36:]) != 22 || order.Uint16(data[38:]) != 24 ||
+					order.Uint32(data[40:]) != mixing.SpeakerMask(test.channels) || order.Uint32(data[44:]) != 1 {
+					t.Fatalf("invalid extensible PCM header: %x", data[:header])
+				}
+			} else if order.Uint16(data[20:]) != 1 {
+				t.Fatal("expected PCM")
+			}
+		})
 	}
 }
 
@@ -85,7 +157,7 @@ func TestWAVRejectsInvalidSettingsBeforeOpening(t *testing.T) {
 		},
 	}
 
-	for _, bits := range []int{0, 12, 24, 32} {
+	for _, bits := range []int{0, 12, 20, 32} {
 		invalid = append(invalid, deviceCommon.Settings{
 			Channels:         2,
 			SamplesPerSecond: 44100,

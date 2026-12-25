@@ -117,7 +117,9 @@ eight-tap sinc (`sinc8lp`) elsewhere. MOD periods map to the nearest note.
 New note actions and stereo OPL3 are enabled.
 
 Output defaults to 48,000 Hz, 16-bit stereo PCM with 100% stereo separation.
-WAV exports use WAVEFORMATEX. Use `--wav-format-ex=false` for a classic
+WAV exports support 8-, 16- and 24-bit PCM. Use `--bits-per-sample 24` to
+write signed 24-bit samples directly from the mix. Stereo WAV exports use
+WAVEFORMATEX by default. Use `--wav-format-ex=false` for a classic
 PCM header or `--profile legacy` for the previous playback and WAV defaults.
 
 ```text
@@ -126,6 +128,7 @@ gotracker profiles pt2/a500
 gotracker play --profile protracker-2/amiga-500 song.mod
 gotracker play --profile pt2/a500 -S 65 song.mod
 gotracker play --profile studio/sinc8lp -O file -f mix.wav song.xm
+gotracker play -O file -f master.wav --bits-per-sample 24 song.it
 ```
 
 `gotracker profiles` lists eight built-ins plus any custom presets, without
@@ -667,6 +670,13 @@ server in separate runs; expect a reported failure, then restore and replay.
 With `--loop-song`, GoTracker follows the song's jumps and restart position.
 YAML playlists honor explicit loop counts for each entry. File exports
 ignore song and playlist repeats.
+
+In a YAML playlist, `fadeout: {length: 12}` adds 12 tracker ticks after
+the entry reaches its natural end or its explicit `end` position, following
+any applicable repeats. The current voices continue at the ending tempo
+without starting another row. Gain falls smoothly to silence before the
+next entry starts at normal gain. This applies to playback and file export.
+Omit `fadeout` or set `length: 0` to keep the original ending.
 
 Use `-o` to start at a particular order. With `--it-all-subsongs`, playback
 continues at the first unplayed IT order after each ending. An explicit

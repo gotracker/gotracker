@@ -40,10 +40,16 @@ type playerOp struct {
 	response func(err error)
 }
 
+type entryFade struct {
+	ticks, remaining int
+	started          bool
+}
+
 // Player is a player of fine tracked musics
 type Player struct {
 	draining       bool
 	drained        int
+	fade           *entryFade
 	session        *host.Session
 	ctx            context.Context
 	cancel         context.CancelCauseFunc
@@ -139,6 +145,10 @@ func (p *Player) seek(beat float64) error {
 		}
 
 		p.draining, p.drained = false, 0
+		if p.fade != nil {
+			p.fade.remaining, p.fade.started = 0, false
+		}
+
 		return nil
 	}
 
@@ -341,11 +351,17 @@ func (p *Player) update(delta time.Duration) error {
 			start := time.Now()
 			if !p.draining {
 				if err := p.m.Advance(); err != nil {
-					if p.session == nil || !errors.Is(err, song.ErrStopSong) || p.s == nil {
+					if !errors.Is(err, song.ErrStopSong) || p.s == nil {
 						return err
 					}
 
-					if p.s.OnSpeakers == nil && (p.s.Stereo == nil || p.s.OnStereo == nil) {
+					if p.fade != nil {
+						if !p.fade.started {
+							return err
+						}
+
+						p.fade.remaining = p.fade.ticks
+					} else if p.session == nil || p.s.OnSpeakers == nil && (p.s.Stereo == nil || p.s.OnStereo == nil) {
 						return err
 					}
 
@@ -353,11 +369,19 @@ func (p *Player) update(delta time.Duration) error {
 				}
 			}
 
-			if p.draining && p.drained >= 60*p.s.SampleRate {
-				return song.ErrStopSong
-			}
+			if p.draining && p.fade != nil {
+				if p.fade.remaining == 0 {
+					return song.ErrStopSong
+				}
 
-			if p.draining && p.s.OnSpeakers != nil {
+				if err := p.m.Render(p.s); err != nil {
+					return err
+				}
+
+				p.fade.remaining--
+			} else if p.draining && p.drained >= 60*p.s.SampleRate {
+				return song.ErrStopSong
+			} else if p.draining && p.s.OnSpeakers != nil {
 				drainer, ok := p.m.(interface {
 					DrainSpeakers(*sampler.Sampler) (int, error)
 				})

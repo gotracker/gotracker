@@ -92,7 +92,7 @@ func TestCarlaJACKProfile(t *testing.T) {
 
 	profile := profiles["carla"]
 	route := profile.Routes["rack"]
-	if route.Approved || route.JACK == nil || route.OSC == nil || route.Audio == nil || route.Output != "Carla:midi-in" || route.JACK.Return != [2]string{"Carla:audio-out1", "Carla:audio-out2"} {
+	if route.Approved || route.JACK == nil || route.OSC == nil || route.Audio == nil || route.Output != "Carla:events-in" || route.JACK.Return != [2]string{"Carla:audio-out1", "Carla:audio-out2"} {
 		t.Fatal("expected the unapproved Carla rack with named JACK MIDI and stereo ports")
 	}
 
@@ -236,6 +236,39 @@ func TestJACKReconnect(t *testing.T) {
 	}
 }
 
+func TestJACKAudioLossReleasesNote(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := &jackClient{rate: 48000, stream: &Stream{}, output: make(chan scheduled, 8)}
+		port := newEndpoint(client)
+		client.cancel = port.cancel
+		if err := port.enqueue(delivery{batch: []scheduled{{when: time.Now(), event: short(0x91, 60, 64)}}}); err != nil {
+			t.Fatal(err)
+		}
+
+		var messages [][3]byte
+		write := func(offset int, event plugin.MIDIEvent) bool {
+			messages = append(messages, event.Short)
+			return true
+		}
+
+		synctest.Wait()
+		client.cycle(time.Now(), 1, [2][]float32{}, [2][]float32{}, write)
+		client.failStream()
+		synctest.Wait()
+		outputs := [2][]float32{{1}, {-1}}
+		client.cycle(time.Now(), 1, [2][]float32{}, outputs, write)
+		client.cycle(time.Now(), 1, [2][]float32{}, outputs, write)
+		if err := port.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		want := [][3]byte{{0x91, 60, 64}, {0x81, 60, 0}, {0xb1, 123, 0}, {0xb1, 120, 0}, {0xe1, 0, 64}}
+		if !slices.Equal(messages, want) || client.stream.failed.Load() == nil || outputs[0][0] != 0 || outputs[1][0] != 0 {
+			t.Fatal("audio failure should mute audio and drain only MIDI cleanup", messages, outputs)
+		}
+	})
+}
+
 func TestJACKDeliveryTiming(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		client := &jackClient{rate: 48000, output: make(chan scheduled, 8)}
@@ -297,6 +330,14 @@ func TestJACKCloseHeldEvent(t *testing.T) {
 		}
 
 		client.cycle(start.Add(4*time.Millisecond), 96, channels, channels, write)
+		synctest.Wait()
+		select {
+		case err := <-closed:
+			t.Fatal("closed before JACK delivered the note-off block", err)
+		default:
+		}
+
+		client.cycle(start.Add(6*time.Millisecond), 96, channels, channels, write)
 		if err := <-closed; err != nil || !slices.Equal(sent, [][3]byte{off.Short}) {
 			t.Fatal(err, sent)
 		}

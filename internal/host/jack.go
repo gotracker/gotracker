@@ -60,19 +60,29 @@ func JACKPorts(config JACKConfig) ([]string, error) {
 }
 
 type jackClient struct {
-	stream  *Stream
-	input   Receiver
-	output  chan scheduled
-	next    scheduled
-	rate    int
-	lost    atomic.Bool
-	pending atomic.Int32
+	stream   *Stream
+	cancel   func()
+	input    Receiver
+	output   chan scheduled
+	next     scheduled
+	rate     int
+	lost     atomic.Bool
+	pending  atomic.Int32
+	inFlight int32
 }
 
 func (client *jackClient) disconnect() {
 	client.lost.Store(true)
+	client.failStream()
+}
+
+func (client *jackClient) failStream() {
 	if client.stream != nil {
 		client.stream.Fail(io.ErrClosedPipe)
+	}
+
+	if client.cancel != nil {
+		client.cancel()
 	}
 }
 
@@ -120,7 +130,15 @@ func (client *jackClient) OpenAudio(route AudioRoute, stream *Stream) (io.Closer
 func (client *jackClient) ListAudio(bool) ([]string, error) { return nil, nil }
 
 func (client *jackClient) cycle(start time.Time, frames int, inputs, outputs [2][]float32, write func(int, plugin.MIDIEvent) bool) {
-	if client.stream != nil {
+	if client.inFlight > 0 {
+		client.pending.Add(-client.inFlight)
+		client.inFlight = 0
+	}
+
+	if client.stream != nil && client.stream.failed.Load() != nil {
+		clear(outputs[0])
+		clear(outputs[1])
+	} else if client.stream != nil {
 		for frame := range frames {
 			if inputs[0] != nil {
 				client.stream.Capture(mixing.StereoFrame{volume.Volume(inputs[0][frame]), volume.Volume(inputs[1][frame])})
@@ -158,7 +176,7 @@ func (client *jackClient) cycle(start time.Time, frames int, inputs, outputs [2]
 		}
 
 		client.next = scheduled{}
-		client.pending.Add(-1)
+		client.inFlight++
 	}
 }
 
@@ -183,6 +201,7 @@ func (session *Session) openJack(route Route, savedProcessor func(*endpoint) (pl
 	}
 
 	port := newEndpoint(output)
+	client.cancel = port.cancel
 	if route.Input != "" {
 		client.input = func(event plugin.MIDIEvent, when time.Time) {
 			if !isTiming(event.Short[0]) {

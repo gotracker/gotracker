@@ -127,9 +127,9 @@ reaper:
         expect: ReaDelay
         mappings:
           0:
-            address: '/track/{track}/fx/{fx}/param/{param}/value'
+            address: '/track/{track}/fx/{fx}/fxparam/{param}/value'
             parameter: 1
-            feedback: '/track/{track}/fx/{fx}/param/{param}/value'
+            feedback: '/track/{track}/fx/{fx}/fxparam/{param}/value'
 
 carla:
   slots:
@@ -137,7 +137,7 @@ carla:
   routes:
     rack:
       approved: false
-      output: 'Carla:midi-in'
+      output: 'Carla:events-in'
       jack:
         library: 'C:\Program Files\JACK2\libjack64.dll'
         sha256: '0000000000000000000000000000000000000000000000000000000000000000'

@@ -196,7 +196,12 @@ func (driver *nativeJACK) monitor(peers [6]string) {
 				connected := driver.call("port_connected_to", driver.local[index], uintptr(unsafe.Pointer(name)))
 				runtime.KeepAlive(name)
 				if connected == 0 {
-					driver.client.disconnect()
+					if index < 4 {
+						driver.client.failStream()
+					} else {
+						driver.client.disconnect()
+					}
+
 					return
 				}
 			}
@@ -212,8 +217,9 @@ func processJack(frames, id uintptr) uintptr {
 
 	driver := item.(*nativeJACK)
 	client := driver.client
-	if client.lost.Load() || frames == 0 || frames > 1<<20 {
-		return 1
+	if frames == 0 || frames > 1<<20 {
+		client.disconnect()
+		return 0
 	}
 
 	start := time.Now().Add(-time.Duration(frames) * time.Second / time.Duration(client.rate))
@@ -227,12 +233,22 @@ func processJack(frames, id uintptr) uintptr {
 		buffers[index] = driver.call("port_get_buffer", port, frames)
 		if buffers[index] == 0 {
 			client.disconnect()
-			return 1
+			continue
 		}
 
 		if index < 4 {
 			audio[index] = unsafe.Slice(jackPointer[float32](buffers[index]), frames)
 		}
+	}
+
+	if output := buffers[5]; output != 0 {
+		driver.call("midi_clear_buffer", output)
+	}
+
+	if client.lost.Load() {
+		clear(audio[2])
+		clear(audio[3])
+		return 0
 	}
 
 	if input := buffers[4]; input != 0 && client.input != nil {
@@ -260,7 +276,6 @@ func processJack(frames, id uintptr) uintptr {
 
 	var write func(int, plugin.MIDIEvent) bool
 	if output := buffers[5]; output != 0 {
-		driver.call("midi_clear_buffer", output)
 		write = func(offset int, event plugin.MIDIEvent) bool {
 			data := event.SysEx
 			if len(data) == 0 {
@@ -289,6 +304,7 @@ func processJack(frames, id uintptr) uintptr {
 }
 
 func (driver *nativeJACK) Close() error {
+	var closeErr error
 	if driver.stop != nil {
 		close(driver.stop)
 		<-driver.done
@@ -301,12 +317,17 @@ func (driver *nativeJACK) Close() error {
 		}
 
 		if driver.call("client_close", driver.handle) != 0 {
-			return errors.New("JACK client close failed")
+			closeErr = errors.New("JACK client close failed")
 		}
 
 		jackClients.Delete(driver.id)
 		driver.handle = 0
 	}
 
-	return windows.FreeLibrary(driver.module)
+	if driver.module != 0 {
+		closeErr = errors.Join(closeErr, windows.FreeLibrary(driver.module))
+		driver.module = 0
+	}
+
+	return closeErr
 }

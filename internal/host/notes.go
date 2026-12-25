@@ -5,6 +5,7 @@ import "github.com/gotracker/playback/plugin"
 type channelNotes struct {
 	active        [128]uint16
 	sustain, used bool
+	nextReset     int
 }
 
 type notes [16]channelNotes
@@ -46,7 +47,12 @@ func (state *notes) record(message [3]byte) {
 
 func (state *notes) release(send func(plugin.MIDIEvent) error) error {
 	defer clear(state[:])
-	for index, channel := range state {
+	return state.drain(send)
+}
+
+func (state *notes) drain(send func(plugin.MIDIEvent) error) error {
+	for index := range state {
+		channel := &state[index]
 		if !channel.used {
 			continue
 		}
@@ -56,21 +62,30 @@ func (state *notes) release(send func(plugin.MIDIEvent) error) error {
 			if err := send(short(0xb0|id, 64, 0)); err != nil {
 				return err
 			}
+
+			channel.sustain = false
 		}
 
-		for key, count := range channel.active {
-			for range count {
+		for key := range channel.active {
+			for channel.active[key] > 0 {
 				if err := send(short(0x80|id, byte(key), 0)); err != nil {
 					return err
 				}
+
+				channel.active[key]--
 			}
 		}
 
-		for _, event := range []plugin.MIDIEvent{short(0xb0|id, 123, 0), short(0xb0|id, 120, 0), short(0xe0|id, 0, 64)} {
-			if err := send(event); err != nil {
+		resets := [...]plugin.MIDIEvent{short(0xb0|id, 123, 0), short(0xb0|id, 120, 0), short(0xe0|id, 0, 64)}
+		for channel.nextReset < len(resets) {
+			if err := send(resets[channel.nextReset]); err != nil {
 				return err
 			}
+
+			channel.nextReset++
 		}
+
+		*channel = channelNotes{}
 	}
 
 	return nil

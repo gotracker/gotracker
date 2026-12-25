@@ -67,8 +67,26 @@ type jackClient struct {
 	next     scheduled
 	rate     int
 	lost     atomic.Bool
+	stopped  atomic.Bool
+	drained  atomic.Bool
 	pending  atomic.Int32
 	inFlight int32
+	sounding notes
+	running  bool
+}
+
+const (
+	jackAudioPorts = 4
+	jackEventLimit = 2048
+)
+
+func (client *jackClient) portFailed(index int) {
+	if index < jackAudioPorts {
+		client.failStream()
+		return
+	}
+
+	client.disconnect()
 }
 
 func (client *jackClient) disconnect() {
@@ -77,7 +95,11 @@ func (client *jackClient) disconnect() {
 }
 
 func (client *jackClient) failStream() {
-	if client.stream != nil {
+	if !client.stopped.CompareAndSwap(false, true) {
+		return
+	}
+
+	if client.stream != nil && client.stream.failed.Load() == nil {
 		client.stream.Fail(io.ErrClosedPipe)
 	}
 
@@ -86,12 +108,16 @@ func (client *jackClient) failStream() {
 	}
 }
 
+func (client *jackClient) handlesCleanup() bool {
+	return client.stopped.Load()
+}
+
 func (client *jackClient) Write(event plugin.MIDIEvent) error {
 	return client.writeScheduled(scheduled{when: time.Now(), event: event})
 }
 
 func (client *jackClient) writeScheduled(item scheduled) error {
-	if client.lost.Load() {
+	if client.lost.Load() || client.stopped.Load() {
 		return io.ErrClosedPipe
 	}
 
@@ -107,7 +133,7 @@ func (client *jackClient) writeScheduled(item scheduled) error {
 
 func (client *jackClient) Close() error {
 	deadline := time.Now().Add(250 * time.Millisecond)
-	for client.pending.Load() != 0 && !client.lost.Load() {
+	for !client.lost.Load() && (client.stopped.Load() && !client.drained.Load() || client.pending.Load() != 0) {
 		if time.Now().After(deadline) {
 			return errors.New("JACK did not drain")
 		}
@@ -129,6 +155,43 @@ func (client *jackClient) OpenAudio(route AudioRoute, stream *Stream) (io.Closer
 
 func (client *jackClient) ListAudio(bool) ([]string, error) { return nil, nil }
 
+func (client *jackClient) drainFailure(write func(int, plugin.MIDIEvent) bool) {
+	if !client.next.when.IsZero() {
+		client.next = scheduled{}
+		client.pending.Add(-1)
+	}
+
+	for range len(client.output) {
+		<-client.output
+		client.pending.Add(-1)
+	}
+
+	if client.drained.Load() || client.lost.Load() {
+		return
+	}
+
+	send := func(event plugin.MIDIEvent) error {
+		if client.inFlight >= jackEventLimit || write == nil || !write(0, event) {
+			return io.ErrShortWrite
+		}
+
+		client.pending.Add(1)
+		client.inFlight++
+		return nil
+	}
+	if client.running {
+		if err := send(short(0xfc, 0, 0)); err != nil {
+			return
+		}
+
+		client.running = false
+	}
+
+	if err := client.sounding.drain(send); err == nil {
+		client.drained.Store(true)
+	}
+}
+
 func (client *jackClient) cycle(start time.Time, frames int, inputs, outputs [2][]float32, write func(int, plugin.MIDIEvent) bool) {
 	if client.inFlight > 0 {
 		client.pending.Add(-client.inFlight)
@@ -136,9 +199,17 @@ func (client *jackClient) cycle(start time.Time, frames int, inputs, outputs [2]
 	}
 
 	if client.stream != nil && client.stream.failed.Load() != nil {
+		client.failStream()
+	}
+
+	if client.stopped.Load() {
 		clear(outputs[0])
 		clear(outputs[1])
-	} else if client.stream != nil {
+		client.drainFailure(write)
+		return
+	}
+
+	if client.stream != nil {
 		for frame := range frames {
 			if inputs[0] != nil {
 				client.stream.Capture(mixing.StereoFrame{volume.Volume(inputs[0][frame]), volume.Volume(inputs[1][frame])})
@@ -166,13 +237,24 @@ func (client *jackClient) cycle(start time.Time, frames int, inputs, outputs [2]
 		}
 
 		offset := max(0, int(client.next.when.Sub(start)*time.Duration(client.rate)/time.Second))
-		if offset >= frames {
+		if offset >= frames || client.stopped.Load() {
 			return
 		}
 
-		if !write(offset, client.next.event) {
+		event := client.next.event
+		if !write(offset, event) {
 			client.disconnect()
 			return
+		}
+
+		if event.SysEx == nil {
+			client.sounding.record(event.Short)
+			switch event.Short[0] {
+			case 0xfa, 0xfb:
+				client.running = true
+			case 0xfc:
+				client.running = false
+			}
 		}
 
 		client.next = scheduled{}
@@ -188,7 +270,7 @@ func (session *Session) openJack(route Route, savedProcessor func(*endpoint) (pl
 
 	client := &jackClient{
 		rate:   driver.rate(),
-		output: make(chan scheduled, 2048),
+		output: make(chan scheduled, jackEventLimit),
 	}
 
 	if client.rate < 8000 || client.rate > 384000 {

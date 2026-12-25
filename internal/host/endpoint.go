@@ -93,6 +93,10 @@ func (port *endpoint) run() {
 	var state notes
 	var running bool
 	cleanup := func() error {
+		if output, ok := port.output.(interface{ handlesCleanup() bool }); ok && output.handlesCleanup() {
+			return nil
+		}
+
 		var err error
 		if running {
 			err = port.output.Write(short(0xfc, 0, 0))

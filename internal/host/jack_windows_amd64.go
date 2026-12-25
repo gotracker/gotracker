@@ -117,7 +117,7 @@ func (driver *nativeJACK) start(client *jackClient, route Route) error {
 
 		name, _ := windows.BytePtrFromString(fmt.Sprintf("route_%d", index))
 		typeName := "32 bit float mono audio"
-		if index >= 4 {
+		if index >= jackAudioPorts {
 			typeName = "8 bit raw midi"
 		}
 
@@ -196,12 +196,7 @@ func (driver *nativeJACK) monitor(peers [6]string) {
 				connected := driver.call("port_connected_to", driver.local[index], uintptr(unsafe.Pointer(name)))
 				runtime.KeepAlive(name)
 				if connected == 0 {
-					if index < 4 {
-						driver.client.failStream()
-					} else {
-						driver.client.disconnect()
-					}
-
+					driver.client.portFailed(index)
 					return
 				}
 			}
@@ -224,7 +219,7 @@ func processJack(frames, id uintptr) uintptr {
 
 	start := time.Now().Add(-time.Duration(frames) * time.Second / time.Duration(client.rate))
 	var buffers [6]uintptr
-	var audio [4][]float32
+	var audio [jackAudioPorts][]float32
 	for index, port := range driver.local {
 		if port == 0 {
 			continue
@@ -232,11 +227,11 @@ func processJack(frames, id uintptr) uintptr {
 
 		buffers[index] = driver.call("port_get_buffer", port, frames)
 		if buffers[index] == 0 {
-			client.disconnect()
+			client.portFailed(index)
 			continue
 		}
 
-		if index < 4 {
+		if index < jackAudioPorts {
 			audio[index] = unsafe.Slice(jackPointer[float32](buffers[index]), frames)
 		}
 	}
@@ -252,7 +247,7 @@ func processJack(frames, id uintptr) uintptr {
 	}
 
 	if input := buffers[4]; input != 0 && client.input != nil {
-		for index := range min(driver.call("midi_get_event_count", input), 2048) {
+		for index := range min(driver.call("midi_get_event_count", input), jackEventLimit) {
 			var event struct {
 				Offset     uint32
 				Size, Data uintptr

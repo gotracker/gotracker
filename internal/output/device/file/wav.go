@@ -17,6 +17,7 @@ import (
 type fileWav struct {
 	mix     mixing.Mixer
 	sampFmt sampling.Format
+	pcm24   bool
 
 	f            *os.File
 	w            *bufio.Writer
@@ -44,8 +45,10 @@ func newFileWavDevice(settings deviceCommon.Settings) (File, error) {
 		fd.sampFmt = sampling.Format8BitUnsigned
 	case 16:
 		fd.sampFmt = sampling.Format16BitLESigned
+	case 24:
+		fd.pcm24 = true
 	default:
-		return nil, fmt.Errorf("unsupported WAV bit depth %d: expected 8 or 16",
+		return nil, fmt.Errorf("unsupported WAV bit depth %d: expected 8, 16 or 24",
 			settings.BitsPerSample)
 	}
 
@@ -169,7 +172,13 @@ func (d *fileWav) PlayWithCtx(ctx context.Context, in <-chan *deviceCommon.Buffe
 			}
 
 			metadata := row.Row
-			pcm := row.PCM(d.mix.Channels, d.sampFmt)
+			var pcm []byte
+			if d.pcm24 {
+				pcm = row.PCM24LE(d.mix.Channels)
+			} else {
+				pcm = row.PCM(d.mix.Channels, d.sampFmt)
+			}
+
 			if uint64(d.sz)+uint64(len(pcm)) > maxDataSize {
 				row.Release()
 				return errWAVSizeLimit

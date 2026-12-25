@@ -25,6 +25,7 @@ type Session struct {
 	Ports         Ports
 	Offline       bool
 	Report        func(string)
+	RouteClock    *plugin.Transport
 	clock         follower
 	input         io.Closer
 	pulses        chan scheduled
@@ -260,7 +261,7 @@ func (session *Session) OpenSlot(number uint32, saved *filter.SavedPlugin, mix *
 		err = errors.New("no approved mapping")
 
 	case route.Plugin != nil:
-		processor, err = vst.Open(*route.Plugin, saved, mix, session.Rate, session.Offline)
+		processor, err = vst.OpenWithClock(*route.Plugin, saved, mix, session.Rate, session.Offline, session.RouteClock)
 
 	case session.Offline:
 		err = errors.New("live route disabled during offline export")
@@ -393,6 +394,7 @@ func (session *Session) openMIDI(port *endpoint, route Route, saved *filter.Save
 }
 
 func (session *Session) completeLive(device *mappedDevice, route Route) (plugin.Processor, error) {
+	device.clock = session.RouteClock
 	if route.OSC != nil {
 		var err error
 		device.remote, err = openOSC(*route.OSC)

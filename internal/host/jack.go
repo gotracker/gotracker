@@ -71,6 +71,7 @@ type jackClient struct {
 	drained  atomic.Bool
 	frames   atomic.Int32
 	pending  atomic.Int32
+	acked    atomic.Uint64
 	inFlight int32
 	sounding notes
 	running  bool
@@ -113,6 +114,10 @@ func (client *jackClient) handlesCleanup() bool {
 	return client.stopped.Load()
 }
 
+func (client *jackClient) drainProgress() uint64 {
+	return client.acked.Load()
+}
+
 func (client *jackClient) Write(event plugin.MIDIEvent) error {
 	return client.writeScheduled(scheduled{when: time.Now(), event: event})
 }
@@ -143,9 +148,13 @@ func (client *jackClient) Close() error {
 		timeout = max(minimumWait, 2*period+drainMargin)
 	}
 
+	progress := client.drainProgress()
 	deadline := time.Now().Add(timeout)
 	for !client.lost.Load() && (client.stopped.Load() && !client.drained.Load() || client.pending.Load() != 0) {
-		if time.Now().After(deadline) {
+		if current := client.drainProgress(); current != progress {
+			progress = current
+			deadline = time.Now().Add(timeout)
+		} else if time.Now().After(deadline) {
 			return errors.New("JACK did not drain")
 		}
 
@@ -206,6 +215,7 @@ func (client *jackClient) drainFailure(write func(int, plugin.MIDIEvent) bool) {
 func (client *jackClient) cycle(start time.Time, frames int, inputs, outputs [2][]float32, write func(int, plugin.MIDIEvent) bool) {
 	client.frames.Store(int32(frames))
 	if client.inFlight > 0 {
+		client.acked.Add(uint64(client.inFlight))
 		client.pending.Add(-client.inFlight)
 		client.inFlight = 0
 	}

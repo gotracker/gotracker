@@ -466,6 +466,100 @@ func TestJACKCloseHeldEvent(t *testing.T) {
 	})
 }
 
+func TestJACKCloseStalled(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const (
+			rate   = 48000
+			frames = 2400
+			period = frames * time.Second / rate
+		)
+		client := &jackClient{rate: rate, stream: &Stream{}, output: make(chan scheduled, 1)}
+		if err := client.Write(short(0x90, 60, 64)); err != nil {
+			t.Fatal(err)
+		}
+
+		var audio [2][]float32
+		client.cycle(time.Now(), frames, audio, audio, func(int, plugin.MIDIEvent) bool { return true })
+		client.failStream()
+		closed := make(chan error, 1)
+		go func() { closed <- client.Close() }()
+		ticker := time.NewTicker(period)
+		defer ticker.Stop()
+		for range 10 {
+			select {
+			case err := <-closed:
+				if err == nil || client.lost.Load() {
+					t.Fatal("stalled cleanup should time out without a disconnect", err)
+				}
+				return
+			case now := <-ticker.C:
+				client.cycle(now.Add(-period), frames, audio, audio, func(int, plugin.MIDIEvent) bool { return false })
+			}
+		}
+
+		client.disconnect()
+		<-closed
+		t.Fatal("empty callbacks kept the drain alive")
+	})
+}
+
+func TestJACKCloseMultiBlock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const (
+			rate   = 48000
+			frames = 8192
+			period = frames * time.Second / rate
+			held   = 16
+			resets = 3
+		)
+		client := &jackClient{rate: rate, stream: &Stream{}, output: make(chan scheduled, held)}
+		port := newEndpoint(client)
+		client.cancel = port.cancel
+		defer func() {
+			port.cancel()
+			<-port.done
+		}()
+		var audio [2][]float32
+		for key := range held {
+			if err := client.Write(short(0x90, byte(key), 64)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		client.cycle(time.Now(), frames, audio, audio, func(int, plugin.MIDIEvent) bool { return true })
+		client.failStream()
+		closed := make(chan error, 1)
+		go func() { closed <- port.Close() }()
+		ticker := time.NewTicker(period)
+		defer ticker.Stop()
+		sent := 0
+		for block := range held + resets + 1 {
+			now := <-ticker.C
+			select {
+			case err := <-closed:
+				t.Fatalf("closed after %d cleanup events before final acknowledgement: %v",
+					sent,
+					err)
+			default:
+			}
+
+			client.cycle(now.Add(-period), frames, audio, audio, func(int, plugin.MIDIEvent) bool {
+				if sent > block {
+					return false
+				}
+
+				sent++
+				return true
+			})
+		}
+
+		if err := <-closed; err != nil || sent != held+resets {
+			t.Fatalf("cleanup sent %d events: %v",
+				sent,
+				err)
+		}
+	})
+}
+
 func TestJACKCloseLargeBlock(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const (

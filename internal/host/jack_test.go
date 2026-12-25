@@ -466,6 +466,41 @@ func TestJACKCloseHeldEvent(t *testing.T) {
 	})
 }
 
+func TestJACKCloseLargeBlock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const (
+			rate   = 48000
+			frames = 8192
+			period = frames * time.Second / rate
+		)
+		client := &jackClient{rate: rate, output: make(chan scheduled, 1)}
+		var audio [2][]float32
+		client.cycle(time.Now().Add(-period), frames, audio, audio, nil)
+		if err := client.Write(short(0x80, 60, 0)); err != nil {
+			t.Fatal(err)
+		}
+
+		closed := make(chan error, 1)
+		go func() { closed <- client.Close() }()
+		ticker := time.NewTicker(period)
+		defer ticker.Stop()
+		for range 2 {
+			now := <-ticker.C
+			select {
+			case err := <-closed:
+				t.Fatalf("closed before the delivery acknowledgement: %v", err)
+			default:
+			}
+
+			client.cycle(now.Add(-period), frames, audio, audio, func(int, plugin.MIDIEvent) bool { return true })
+		}
+
+		if err := <-closed; err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 func TestJACKCycle(t *testing.T) {
 	client := jackClient{
 		rate:   48000,

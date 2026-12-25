@@ -39,6 +39,10 @@ func (host *resolver) ResolveVST2(id plugin.VST2Identity) (func() (plugin.VST2In
 }
 
 func Open(approval Approval, saved *filter.SavedPlugin, mix *filter.SlotMix, rate int, offline bool) (plugin.Processor, error) {
+	return OpenWithClock(approval, saved, mix, rate, offline, nil)
+}
+
+func OpenWithClock(approval Approval, saved *filter.SavedPlugin, mix *filter.SlotMix, rate int, offline bool, clock *plugin.Transport) (plugin.Processor, error) {
 	if instantiate == nil {
 		return nil, errVST2Unavailable
 	}
@@ -63,5 +67,5 @@ func Open(approval Approval, saved *filter.SavedPlugin, mix *filter.SlotMix, rat
 		return nil, errors.Join(errors.New("VST2 initialization or state restoration failed"), host.err)
 	}
 
-	return &processor{VST2: adapter}, nil
+	return &processor{VST2: adapter, clock: clock}, nil
 }

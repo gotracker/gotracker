@@ -40,11 +40,6 @@ type playerOp struct {
 	response func(err error)
 }
 
-type entryFade struct {
-	ticks, remaining int
-	started          bool
-}
-
 // Player is a player of fine tracked musics
 type Player struct {
 	draining       bool
@@ -146,7 +141,7 @@ func (p *Player) seek(beat float64) error {
 
 		p.draining, p.drained = false, 0
 		if p.fade != nil {
-			p.fade.remaining, p.fade.started = 0, false
+			p.fade.remaining, p.fade.started, p.fade.holding = 0, false, false
 		}
 
 		return nil
@@ -360,7 +355,7 @@ func (p *Player) update(delta time.Duration) error {
 							return err
 						}
 
-						p.fade.remaining = p.fade.ticks
+						p.fade.remaining, p.fade.holding = p.fade.ticks, true
 					} else if p.session == nil || p.s.OnSpeakers == nil && (p.s.Stereo == nil || p.s.OnStereo == nil) {
 						return err
 					}

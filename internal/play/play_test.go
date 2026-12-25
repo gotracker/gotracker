@@ -1033,6 +1033,99 @@ func (probe *routeProbe) Close() error {
 
 func (log *transportLog) SetTransport(pos plugin.Transport) { *log = append(*log, pos) }
 
+type fadePort struct {
+	host.Ports
+	pointers []byte
+	clocks   int
+}
+
+func (port *fadePort) List(bool) ([]plugin.MIDIPort, error) {
+	return []plugin.MIDIPort{{ID: 1, Name: "clock"}}, nil
+}
+
+func (port *fadePort) OpenOutput(uint32) (host.Output, error) { return port, nil }
+func (port *fadePort) Close() error                           { return nil }
+
+func (port *fadePort) Write(event plugin.MIDIEvent) error {
+	switch event.Short[0] {
+	case 0xf2:
+		port.pointers = append(port.pointers, event.Short[1:]...)
+	case 0xf8:
+		port.clocks++
+	}
+
+	return nil
+}
+
+func TestFadeTransport(t *testing.T) {
+	const rowsPerMeasure, ticksPerRow, ticksPerBeat = 16, 6, 24
+	const boundary = rowsPerMeasure * ticksPerRow
+	const fadeTicks = boundary + 12
+	entry := playlist.Song{Filepath: sustainedMOD(t)}
+	entry.End.Order.Set(0)
+	entry.End.Row.Set(rowsPerMeasure)
+	entry.Fadeout.Length.Set(fadeTicks)
+	list := playlist.New()
+	list.Add(entry)
+	queue := newRenderer(t.Context(), 1)
+	port := &fadePort{}
+	session := &host.Session{Ports: port, Rate: 8000, Profile: host.Profile{
+		Clock:  "leader",
+		Strict: true,
+		Slots:  map[uint32]string{1: "clock"},
+		Routes: map[string]host.Route{"clock": {Approved: true, Timing: true, Output: "clock"}},
+	}}
+	var observer transportLog
+	queue.configure = func(us *machineSettings.UserSettings, _ song.Data) error {
+		if err := session.Configure(us); err != nil {
+			return err
+		}
+
+		us.Transport.Observer = &observer
+		queue.session = session
+		return nil
+	}
+
+	device := &deviceCommon.Settings{Channels: 2, SamplesPerSecond: 8000}
+	err := queue.renderSongs(list, nil, &Settings{RenderWorkers: 1}, device, func(engine machine.MachineTicker, _ *deviceCommon.Settings, out *sampler.Sampler, _ time.Duration, _ tracing.Tracer) error {
+		player := Player{ctx: t.Context(), m: engine, s: out, fade: queue.fade}
+		for range boundary + fadeTicks {
+			if err := player.update(time.Hour); err != nil {
+				return err
+			}
+
+			(<-queue.outBufs).Release()
+		}
+
+		return nil
+	})
+	if err != nil || !queue.playedAtLeastOneEntry {
+		t.Fatal("routed fade", err)
+	}
+
+	if !bytes.Equal(port.pointers, []byte{0, 0, 16, 0, 32, 0}) || port.clocks != boundary+fadeTicks {
+		t.Error("MIDI song positions and clock count", port.pointers, port.clocks)
+	}
+
+	if len(observer) != boundary+fadeTicks+1 || observer[len(observer)-1].Transition != plugin.End {
+		t.Fatalf("expected one update per tick and End, got %d positions",
+			len(observer))
+	}
+
+	for tick, pos := range observer[boundary:] {
+		want := float64(boundary+tick) / ticksPerBeat
+		wantBar := float64((boundary+tick)/boundary) * 4
+		if pos.Bar != wantBar || pos.PPQ < want-1e-9 || pos.PPQ > want+1e-9 {
+			t.Fatalf("fade tick %d: bar %g, PPQ %g, want bar %g, PPQ %g",
+				tick,
+				pos.Bar,
+				pos.PPQ,
+				wantBar,
+				want)
+		}
+	}
+}
+
 func TestEntryTransport(t *testing.T) {
 	probe := &routeProbe{}
 	queue := newRenderer(t.Context(), 2)
@@ -1092,12 +1185,17 @@ func TestSeekDuringDrain(t *testing.T) {
 	var rendered bool
 	err := queue.renderSongs(list, nil, &Settings{}, device, func(engine machine.MachineTicker, _ *deviceCommon.Settings, out *sampler.Sampler, _ time.Duration, _ tracing.Tracer) error {
 		player := Player{ctx: t.Context(), m: engine, s: out, session: &host.Session{}, draining: true, drained: 123}
-		if err := player.seek(-1); err == nil || !player.draining || player.drained != 123 {
+		player.fade = &entryFade{ticks: 12, remaining: 5, started: true, holding: true}
+		if err := player.seek(-1); err == nil || !player.draining || player.drained != 123 || !player.fade.holding || player.fade.remaining != 5 {
 			t.Fatal("failed seek changed the tail drain")
 		}
 
 		if err := player.seek(1); err != nil || player.draining || player.drained != 0 {
 			t.Fatal("seek did not reset the tail drain", err)
+		}
+
+		if player.fade.holding || player.fade.started || player.fade.remaining != 0 || player.fade.ticks != 12 {
+			t.Fatal("seek did not reset the active fade", player.fade)
 		}
 
 		if err := player.update(0); err != nil {

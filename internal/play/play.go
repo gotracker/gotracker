@@ -419,6 +419,17 @@ playlistLoop:
 			}
 		}
 
+		p.fade = nil
+		if ticks, ok := entry.Fadeout.Length.Get(); ok && ticks > 0 {
+			p.fade = &entryFade{ticks: ticks, observer: us.Transport.Observer}
+			if p.fade.observer != nil {
+				us.Transport.Observer = p.fade
+				if p.session != nil {
+					p.session.RouteClock = &p.fade.position
+				}
+			}
+		}
+
 		playback, err := machine.NewMachine(songData, us)
 		if err != nil {
 			if p.session != nil {
@@ -427,11 +438,6 @@ playlistLoop:
 
 			return fmt.Errorf("could not create playback machine: %w",
 				err)
-		}
-
-		p.fade = nil
-		if ticks, ok := entry.Fadeout.Length.Get(); ok && ticks > 0 {
-			p.fade = &entryFade{ticks: ticks}
 		}
 
 		p.song++

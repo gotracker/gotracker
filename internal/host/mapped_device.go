@@ -10,6 +10,7 @@ import (
 )
 
 type mappedDevice struct {
+	clock  *plugin.Transport
 	jack   io.Closer
 	audio  *audioReturn
 	remote *remoteControl
@@ -35,6 +36,10 @@ func (device *mappedDevice) Close() error {
 }
 
 func (device *mappedDevice) SetTransport(pos plugin.Transport) {
+	if clock := device.clock; clock != nil && clock.Frame == pos.Frame {
+		pos.PPQ, pos.Bar = clock.PPQ, clock.Bar
+	}
+
 	if device.audio != nil {
 		device.audio.transport(pos)
 	}

@@ -594,10 +594,16 @@ Feedback is never echoed to MIDI. Reopen the profile after rearranging a rack.
   Use `{track}` and `{fx}` in `identity`, `query`, `address` and `feedback`
   so they refer to the same FX after remapping. In `address` and `feedback`,
   `{param}` selects the parameter. Single OSC messages and bundles work.
+  The stock `FX_PARAM_VALUE` path uses `fxparam`. Give the target FX a unique
+  name. If selecting the same track does not refresh its identity, run
+  REAPER's **Control surface: Refresh all surfaces** action (41743) during
+  each connection and after automation to request feedback.
 * Carla: match `device` to the engine's OSC name and `rack` to the current
   plugin ID. `set_parameter_value` takes an integer and float; `set_program`
   takes an integer. Verify the rack order yourself before starting. Use the
-  UDP port shown by Carla, not the TCP control port.
+  UDP port shown by Carla, not the TCP control port. The continuous rack
+  commonly exposes `Carla:events-in` for MIDI. Confirm the actual port names
+  and parameter and program ranges before approval.
 * JACK: build with `-tags jack` on Windows amd64 for routing and `jack-ports`.
   Use an independently installed, running JACK server and trusted client DLL.
   Obtain its SHA256 with `plugins scan`, not `probe`.

@@ -92,7 +92,7 @@ func TestCarlaJACKProfile(t *testing.T) {
 
 	profile := profiles["carla"]
 	route := profile.Routes["rack"]
-	if route.Approved || route.JACK == nil || route.OSC == nil || route.Audio == nil || route.Output != "Carla:midi-in" || route.JACK.Return != [2]string{"Carla:audio-out1", "Carla:audio-out2"} {
+	if route.Approved || route.JACK == nil || route.OSC == nil || route.Audio == nil || route.Output != "Carla:events-in" || route.JACK.Return != [2]string{"Carla:audio-out1", "Carla:audio-out2"} {
 		t.Fatal("expected the unapproved Carla rack with named JACK MIDI and stereo ports")
 	}
 
@@ -236,6 +236,161 @@ func TestJACKReconnect(t *testing.T) {
 	}
 }
 
+func TestJACKAudioLossReleasesNote(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := &jackClient{rate: 48000, stream: &Stream{}, output: make(chan scheduled, 8)}
+		port := newEndpoint(client)
+		client.cancel = port.cancel
+		if err := port.enqueue(delivery{batch: []scheduled{{when: time.Now(), event: short(0x91, 60, 64)}}}); err != nil {
+			t.Fatal(err)
+		}
+
+		var messages [][3]byte
+		write := func(offset int, event plugin.MIDIEvent) bool {
+			messages = append(messages, event.Short)
+			return true
+		}
+
+		synctest.Wait()
+		client.cycle(time.Now(), 1, [2][]float32{}, [2][]float32{}, write)
+		client.portFailed(3)
+		synctest.Wait()
+		outputs := [2][]float32{{1}, nil}
+		client.cycle(time.Now(), 1, [2][]float32{}, outputs, write)
+		client.cycle(time.Now(), 1, [2][]float32{}, outputs, write)
+		if err := port.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		want := [][3]byte{{0x91, 60, 64}, {0x81, 60, 0}, {0xb1, 123, 0}, {0xb1, 120, 0}, {0xe1, 0, 64}}
+		if !slices.Equal(messages, want) || client.stream.failed.Load() == nil || client.lost.Load() || outputs[0][0] != 0 {
+			t.Fatal("audio failure should mute audio and drain only MIDI cleanup", messages, outputs)
+		}
+	})
+}
+
+func TestJACKPortFailure(t *testing.T) {
+	for index := range 6 {
+		client := &jackClient{stream: &Stream{}}
+		client.portFailed(index)
+		if client.stream.failed.Load() == nil || client.lost.Load() != (index >= 4) {
+			t.Fatalf("unexpected failure state for JACK port %d", index)
+		}
+	}
+}
+
+func TestJACKFailureWithBacklog(t *testing.T) {
+	for _, source := range []string{"client", "stream"} {
+		t.Run(source, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				client := &jackClient{rate: 48000, stream: &Stream{}, output: make(chan scheduled, 4)}
+				port := newEndpoint(client)
+				client.cancel = port.cancel
+				defer func() {
+					port.cancel()
+					<-port.done
+				}()
+
+				var messages [][3]byte
+				write := func(offset int, event plugin.MIDIEvent) bool {
+					messages = append(messages, event.Short)
+					return true
+				}
+				queue := func(event plugin.MIDIEvent) {
+					t.Helper()
+					if err := port.enqueue(delivery{batch: []scheduled{{when: time.Now(), event: event}}}); err != nil {
+						t.Fatal(err)
+					}
+					synctest.Wait()
+				}
+
+				var audio [2][]float32
+				queue(short(0x91, 60, 64))
+				client.cycle(time.Now(), 1, audio, audio, write)
+				queue(short(0x81, 60, 0))
+				client.cycle(time.Now().Add(-time.Millisecond), 1, audio, audio, write)
+				for key := range cap(client.output) {
+					queue(short(0x92, 64+byte(key), 64))
+				}
+				if client.next.when.IsZero() || len(client.output) != cap(client.output) {
+					t.Fatal("expected a held event and a full queue")
+				}
+
+				if source == "stream" {
+					client.stream.Fail(net.ErrClosed)
+				} else {
+					client.failStream()
+				}
+				synctest.Wait()
+				outputs := [2][]float32{{1}, {-1}}
+				for range 3 {
+					client.cycle(time.Now(), 1, audio, outputs, write)
+					synctest.Wait()
+				}
+
+				want := [][3]byte{{0x91, 60, 64}, {0x81, 60, 0}, {0xb1, 123, 0}, {0xb1, 120, 0}, {0xe1, 0, 64}}
+				if !slices.Equal(messages, want) || outputs[0][0] != 0 || outputs[1][0] != 0 || client.pending.Load() != 0 {
+					t.Errorf("failed stream: messages=%x audio=%v pending=%d",
+						messages,
+						outputs,
+						client.pending.Load())
+				}
+
+				select {
+				case <-port.abort:
+				default:
+					t.Fatal("failed stream did not cancel MIDI delivery")
+				}
+
+				if err := client.Write(short(0x91, 62, 64)); err == nil {
+					t.Fatal("accepted a new note after stream failure")
+				}
+
+				if err := port.Close(); err != nil {
+					t.Fatal(err)
+				}
+			})
+		})
+	}
+}
+
+func TestJACKFailureCleanupBackpressure(t *testing.T) {
+	client := &jackClient{rate: 48000, stream: &Stream{}, output: make(chan scheduled, 8)}
+	for _, event := range []plugin.MIDIEvent{short(0xfa, 0, 0), short(0xb3, 64, 127), short(0x93, 60, 100), short(0x93, 60, 100)} {
+		if err := client.Write(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var audio [2][]float32
+	client.cycle(time.Now(), 1, audio, audio, func(int, plugin.MIDIEvent) bool { return true })
+	client.failStream()
+	want := [][3]byte{{0xfc}, {0xb3, 64, 0}, {0x83, 60, 0}, {0x83, 60, 0}, {0xb3, 123, 0}, {0xb3, 120, 0}, {0xe3, 0, 64}}
+	var messages [][3]byte
+	for index := range want {
+		client.cycle(time.Now(), 1, audio, audio, func(offset int, event plugin.MIDIEvent) bool {
+			if len(messages) > index {
+				return false
+			}
+
+			messages = append(messages, event.Short)
+			return true
+		})
+		if client.lost.Load() || client.pending.Load() != 1 || !slices.Equal(messages, want[:index+1]) {
+			t.Fatalf("cleanup block %d: lost=%t pending=%d messages=%x",
+				index,
+				client.lost.Load(),
+				client.pending.Load(),
+				messages)
+		}
+	}
+
+	client.cycle(time.Now(), 1, audio, audio, nil)
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestJACKDeliveryTiming(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		client := &jackClient{rate: 48000, output: make(chan scheduled, 8)}
@@ -297,8 +452,145 @@ func TestJACKCloseHeldEvent(t *testing.T) {
 		}
 
 		client.cycle(start.Add(4*time.Millisecond), 96, channels, channels, write)
+		synctest.Wait()
+		select {
+		case err := <-closed:
+			t.Fatal("closed before JACK delivered the note-off block", err)
+		default:
+		}
+
+		client.cycle(start.Add(6*time.Millisecond), 96, channels, channels, write)
 		if err := <-closed; err != nil || !slices.Equal(sent, [][3]byte{off.Short}) {
 			t.Fatal(err, sent)
+		}
+	})
+}
+
+func TestJACKCloseStalled(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const (
+			rate   = 48000
+			frames = 2400
+			period = frames * time.Second / rate
+		)
+		client := &jackClient{rate: rate, stream: &Stream{}, output: make(chan scheduled, 1)}
+		if err := client.Write(short(0x90, 60, 64)); err != nil {
+			t.Fatal(err)
+		}
+
+		var audio [2][]float32
+		client.cycle(time.Now(), frames, audio, audio, func(int, plugin.MIDIEvent) bool { return true })
+		client.failStream()
+		closed := make(chan error, 1)
+		go func() { closed <- client.Close() }()
+		ticker := time.NewTicker(period)
+		defer ticker.Stop()
+		for range 10 {
+			select {
+			case err := <-closed:
+				if err == nil || client.lost.Load() {
+					t.Fatal("stalled cleanup should time out without a disconnect", err)
+				}
+				return
+			case now := <-ticker.C:
+				client.cycle(now.Add(-period), frames, audio, audio, func(int, plugin.MIDIEvent) bool { return false })
+			}
+		}
+
+		client.disconnect()
+		<-closed
+		t.Fatal("empty callbacks kept the drain alive")
+	})
+}
+
+func TestJACKCloseMultiBlock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const (
+			rate   = 48000
+			frames = 8192
+			period = frames * time.Second / rate
+			held   = 16
+			resets = 3
+		)
+		client := &jackClient{rate: rate, stream: &Stream{}, output: make(chan scheduled, held)}
+		port := newEndpoint(client)
+		client.cancel = port.cancel
+		defer func() {
+			port.cancel()
+			<-port.done
+		}()
+		var audio [2][]float32
+		for key := range held {
+			if err := client.Write(short(0x90, byte(key), 64)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		client.cycle(time.Now(), frames, audio, audio, func(int, plugin.MIDIEvent) bool { return true })
+		client.failStream()
+		closed := make(chan error, 1)
+		go func() { closed <- port.Close() }()
+		ticker := time.NewTicker(period)
+		defer ticker.Stop()
+		sent := 0
+		for block := range held + resets + 1 {
+			now := <-ticker.C
+			select {
+			case err := <-closed:
+				t.Fatalf("closed after %d cleanup events before final acknowledgement: %v",
+					sent,
+					err)
+			default:
+			}
+
+			client.cycle(now.Add(-period), frames, audio, audio, func(int, plugin.MIDIEvent) bool {
+				if sent > block {
+					return false
+				}
+
+				sent++
+				return true
+			})
+		}
+
+		if err := <-closed; err != nil || sent != held+resets {
+			t.Fatalf("cleanup sent %d events: %v",
+				sent,
+				err)
+		}
+	})
+}
+
+func TestJACKCloseLargeBlock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const (
+			rate   = 48000
+			frames = 8192
+			period = frames * time.Second / rate
+		)
+		client := &jackClient{rate: rate, output: make(chan scheduled, 1)}
+		var audio [2][]float32
+		client.cycle(time.Now().Add(-period), frames, audio, audio, nil)
+		if err := client.Write(short(0x80, 60, 0)); err != nil {
+			t.Fatal(err)
+		}
+
+		closed := make(chan error, 1)
+		go func() { closed <- client.Close() }()
+		ticker := time.NewTicker(period)
+		defer ticker.Stop()
+		for range 2 {
+			now := <-ticker.C
+			select {
+			case err := <-closed:
+				t.Fatalf("closed before the delivery acknowledgement: %v", err)
+			default:
+			}
+
+			client.cycle(now.Add(-period), frames, audio, audio, func(int, plugin.MIDIEvent) bool { return true })
+		}
+
+		if err := <-closed; err != nil {
+			t.Fatal(err)
 		}
 	})
 }

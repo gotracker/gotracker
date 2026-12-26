@@ -93,6 +93,10 @@ func (port *endpoint) run() {
 	var state notes
 	var running bool
 	cleanup := func() error {
+		if output, ok := port.output.(interface{ handlesCleanup() bool }); ok && output.handlesCleanup() {
+			return nil
+		}
+
 		var err error
 		if running {
 			err = port.output.Write(short(0xfc, 0, 0))
@@ -306,7 +310,14 @@ func (port *endpoint) Close() error {
 			return
 		}
 
-		timeout := 3 * time.Second
+		const shutdownTimeout = 3 * time.Second
+		timeout := shutdownTimeout
+		output, tracksDrain := port.output.(interface{ drainProgress() uint64 })
+		var progress uint64
+		if tracksDrain {
+			progress = output.drainProgress()
+		}
+
 		if port.end {
 			timeout += max(0, port.lastDue.Sub(port.now()))
 			timeout += time.Duration(port.dumpBudget.Load())
@@ -321,23 +332,34 @@ func (port *endpoint) Close() error {
 			case <-deadline.C:
 				port.cancel()
 				port.closeErr = errors.Join(port.closeErr, errors.New("MIDI shutdown queue timed out"))
-				deadline.Reset(3 * time.Second)
+				deadline.Reset(shutdownTimeout)
 			}
 		}
 
-		select {
-		case <-port.done:
-			port.closeErr = errors.Join(port.closeErr, port.writeErr)
-		case <-deadline.C:
-			port.cancel()
-			port.closeErr = errors.Join(port.closeErr, errors.New("MIDI shutdown timed out"))
-			if port.end {
-				deadline.Reset(3 * time.Second)
-				select {
-				case <-port.done:
-					port.closeErr = errors.Join(port.closeErr, port.writeErr)
-				case <-deadline.C:
-				}
+		for {
+			select {
+			case <-port.done:
+				port.closeErr = errors.Join(port.closeErr, port.writeErr)
+				return
+			case <-deadline.C:
+			}
+
+			if !tracksDrain || output.drainProgress() == progress {
+				break
+			}
+
+			progress = output.drainProgress()
+			deadline.Reset(shutdownTimeout)
+		}
+
+		port.cancel()
+		port.closeErr = errors.Join(port.closeErr, errors.New("MIDI shutdown timed out"))
+		if port.end {
+			deadline.Reset(shutdownTimeout)
+			select {
+			case <-port.done:
+				port.closeErr = errors.Join(port.closeErr, port.writeErr)
+			case <-deadline.C:
 			}
 		}
 	})

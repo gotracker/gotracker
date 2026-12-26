@@ -117,7 +117,7 @@ func (driver *nativeJACK) start(client *jackClient, route Route) error {
 
 		name, _ := windows.BytePtrFromString(fmt.Sprintf("route_%d", index))
 		typeName := "32 bit float mono audio"
-		if index >= 4 {
+		if index >= jackAudioPorts {
 			typeName = "8 bit raw midi"
 		}
 
@@ -196,8 +196,10 @@ func (driver *nativeJACK) monitor(peers [6]string) {
 				connected := driver.call("port_connected_to", driver.local[index], uintptr(unsafe.Pointer(name)))
 				runtime.KeepAlive(name)
 				if connected == 0 {
-					driver.client.disconnect()
-					return
+					driver.client.portFailed(index)
+					if driver.client.lost.Load() {
+						return
+					}
 				}
 			}
 		}
@@ -212,13 +214,14 @@ func processJack(frames, id uintptr) uintptr {
 
 	driver := item.(*nativeJACK)
 	client := driver.client
-	if client.lost.Load() || frames == 0 || frames > 1<<20 {
-		return 1
+	if frames == 0 || frames > 1<<20 {
+		client.disconnect()
+		return 0
 	}
 
 	start := time.Now().Add(-time.Duration(frames) * time.Second / time.Duration(client.rate))
 	var buffers [6]uintptr
-	var audio [4][]float32
+	var audio [jackAudioPorts][]float32
 	for index, port := range driver.local {
 		if port == 0 {
 			continue
@@ -226,17 +229,27 @@ func processJack(frames, id uintptr) uintptr {
 
 		buffers[index] = driver.call("port_get_buffer", port, frames)
 		if buffers[index] == 0 {
-			client.disconnect()
-			return 1
+			client.portFailed(index)
+			continue
 		}
 
-		if index < 4 {
+		if index < jackAudioPorts {
 			audio[index] = unsafe.Slice(jackPointer[float32](buffers[index]), frames)
 		}
 	}
 
+	if output := buffers[5]; output != 0 {
+		driver.call("midi_clear_buffer", output)
+	}
+
+	if client.lost.Load() {
+		clear(audio[2])
+		clear(audio[3])
+		return 0
+	}
+
 	if input := buffers[4]; input != 0 && client.input != nil {
-		for index := range min(driver.call("midi_get_event_count", input), 2048) {
+		for index := range min(driver.call("midi_get_event_count", input), jackEventLimit) {
 			var event struct {
 				Offset     uint32
 				Size, Data uintptr
@@ -260,7 +273,6 @@ func processJack(frames, id uintptr) uintptr {
 
 	var write func(int, plugin.MIDIEvent) bool
 	if output := buffers[5]; output != 0 {
-		driver.call("midi_clear_buffer", output)
 		write = func(offset int, event plugin.MIDIEvent) bool {
 			data := event.SysEx
 			if len(data) == 0 {
@@ -308,5 +320,13 @@ func (driver *nativeJACK) Close() error {
 		driver.handle = 0
 	}
 
-	return windows.FreeLibrary(driver.module)
+	if driver.module != 0 {
+		if err := windows.FreeLibrary(driver.module); err != nil {
+			return err
+		}
+
+		driver.module = 0
+	}
+
+	return nil
 }

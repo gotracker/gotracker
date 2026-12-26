@@ -299,7 +299,6 @@ func processJack(frames, id uintptr) uintptr {
 }
 
 func (driver *nativeJACK) Close() error {
-	var closeErr error
 	if driver.stop != nil {
 		close(driver.stop)
 		<-driver.done
@@ -312,7 +311,7 @@ func (driver *nativeJACK) Close() error {
 		}
 
 		if driver.call("client_close", driver.handle) != 0 {
-			closeErr = errors.New("JACK client close failed")
+			return errors.New("JACK client close failed")
 		}
 
 		jackClients.Delete(driver.id)
@@ -320,9 +319,12 @@ func (driver *nativeJACK) Close() error {
 	}
 
 	if driver.module != 0 {
-		closeErr = errors.Join(closeErr, windows.FreeLibrary(driver.module))
+		if err := windows.FreeLibrary(driver.module); err != nil {
+			return err
+		}
+
 		driver.module = 0
 	}
 
-	return closeErr
+	return nil
 }

@@ -197,7 +197,9 @@ func (driver *nativeJACK) monitor(peers [6]string) {
 				runtime.KeepAlive(name)
 				if connected == 0 {
 					driver.client.portFailed(index)
-					return
+					if driver.client.lost.Load() {
+						return
+					}
 				}
 			}
 		}

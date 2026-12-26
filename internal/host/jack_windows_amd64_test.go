@@ -4,9 +4,55 @@ package host
 
 import (
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
+
+func TestNativeJACKMonitorAfterAudioLoss(t *testing.T) {
+	for name, lossAt := range map[string]int{"simultaneous": 1, "later": 2} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const rate = 48000
+				var midiChecks int
+				driver := &nativeJACK{
+					client: &jackClient{rate: rate},
+					local:  [6]uintptr{0: 1, 5: 2},
+					stop:   make(chan struct{}),
+					done:   make(chan struct{}),
+					api: map[string]uintptr{
+						"get_sample_rate": windows.NewCallback(func(uintptr) uintptr { return rate }),
+						"port_connected_to": windows.NewCallback(func(port, peer uintptr) uintptr {
+							if port == 2 {
+								midiChecks++
+								if midiChecks < lossAt {
+									return 1
+								}
+							}
+
+							return 0
+						}),
+					},
+				}
+				go driver.monitor([6]string{0: "audio:out", 5: "midi:in"})
+				defer driver.Close()
+
+				for scan := 1; scan <= lossAt; scan++ {
+					time.Sleep(250 * time.Millisecond)
+					synctest.Wait()
+					if !driver.client.stopped.Load() || midiChecks != scan || driver.client.lost.Load() != (scan == lossAt) {
+						t.Fatalf("scan %d: MIDI checks=%d stopped=%t lost=%t",
+							scan,
+							midiChecks,
+							driver.client.stopped.Load(),
+							driver.client.lost.Load())
+					}
+				}
+			})
+		})
+	}
+}
 
 func TestNativeJACKCloseRetry(t *testing.T) {
 	module, err := windows.LoadLibraryEx("kernel32.dll", 0, windows.LOAD_LIBRARY_SEARCH_SYSTEM32)
